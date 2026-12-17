@@ -1,13 +1,19 @@
 // Headless world generation: olam_generate [--seed <n|text>] [--size <W>x<H>] [--save <file>]
 //                                          [--landmass-survey <count>] [--mineral-survey <worlds> [--survey-sites <n>]]
+//                                          [--local <site> [--simulate <days>]]
 // Logs per-pass timings and world statistics; useful for profiling and on machines without a display.
 
 #include "core/logging/Log.h"
 #include "core/random/Pcg32.h"
 #include "core/random/Seed.h"
+#include "settlement/FoundingCamp.h"
 #include "settlement/LocalMapGenerator.h"
+#include "settlement/ResourceState.h"
+#include "settlement/SettlementSimulation.h"
 #include "settlement/SiteSelection.h"
+#include "settlement/Templates.h"
 #include "tools/generate/PngWriter.h"
+#include "tools/settlement_viewer/ConstructionViews.h"
 #include "tools/settlement_viewer/LocalSprites.h"
 #include "tools/settlement_viewer/LocalViews.h"
 #include "world/WorldHash.h"
@@ -487,8 +493,114 @@ namespace
         return 0;
     }
 
+    // A template blueprint near `near`, confirmed (it waits for materials if the stores run short).
+    olam::OrderId planNear(const olam::SettlementMap &map, olam::ResourceState &resources, olam::ConstructionState &construction,
+                           olam::TemplateKind kind, olam::LocalCoord near)
+    {
+        using namespace olam;
+        for (int r = 6; r < 120; r += 2)
+        {
+            for (const LocalCoord offset : {LocalCoord{r, 0}, LocalCoord{0, r}, LocalCoord{-r, 0}, LocalCoord{0, -r}})
+            {
+                const BuildingTemplate positioned = positionTemplate(buildingTemplate(kind), {near.x + offset.x, near.y + offset.y}, 0);
+                const PlacementOptions plan{.stage = ConstructionStage::Planned};
+                if (!placementAllowed(checkTemplate(map, resources, construction, positioned).worst, plan))
+                    continue;
+                const OrderId order = placeTemplate(map, resources, construction, positioned, plan).order;
+                construction.confirmOrder(order);
+                return order;
+            }
+        }
+        return {};
+    }
+
+    // Headless play-through (Phase 4C-4F): founds the camp, plans buildings as a player might and runs the settlers,
+    // printing a line per day and the simulation time.
+    int runSettlement(const olam::SettlementMap &map, int days)
+    {
+        using namespace olam;
+        ResourceState resources;
+        ConstructionState construction;
+        const LocalCoord center{map.width() / 2, map.height() / 2};
+        const auto site = suggestCampSite(map, resources, construction, center);
+        if (!site)
+        {
+            std::fprintf(stderr, "no camp site\n");
+            return 1;
+        }
+        const FoundingCamp camp = establishCamp(map, resources, construction, *site);
+        SettlementSimulation sim(deriveSeed(map.worldSeed(), seedId("SETTLERS")));
+        sim.spawnSettlers(map, camp.center, camp.settlers);
+        sim.setJobTarget(Job::Builder, 2);
+        sim.setJobTarget(Job::Woodcutter, 2);
+        sim.setJobTarget(Job::Forager, 1);
+        sim.setJobTarget(Job::Farmer, 2);
+        // A 12 x 12 field on the nearest fertile ground (cleared as it is laid out).
+        for (int r = 8; r < 200; r += 4)
+        {
+            bool made = false;
+            for (const LocalCoord offset : {LocalCoord{r, 0}, LocalCoord{0, r}, LocalCoord{-r, 0}, LocalCoord{0, -r}})
+            {
+                const LocalCoord a{camp.center.x + offset.x, camp.center.y + offset.y};
+                const PlacementError error = construction.checkField(map, resources, a, {a.x + 11, a.y + 11});
+                if (error == PlacementError::None || isClearable(error))
+                {
+                    const FieldResult field = construction.createField(map, resources, a, {a.x + 11, a.y + 11}, true);
+                    std::printf("field at (%d, %d), fertility %u\n", a.x, a.y, static_cast<unsigned>(construction.field(field.id)->fertility));
+                    made = true;
+                    break;
+                }
+            }
+            if (made)
+                break;
+        }
+        // The player's plan: a shelter at once, then a house, a dormitory, a shed and a workshop.
+        const TemplateKind plans[] = {TemplateKind::TemporaryShelter, TemplateKind::SmallHouse, TemplateKind::Dormitory,
+                                      TemplateKind::StorageShed, TemplateKind::Workshop};
+        std::printf("day  pop housed beds living |  wood stone  clay thatch  food | gathered food eaten | orders  ms/day\n");
+        double totalMs = 0.0;
+        for (int day = 1; day <= days; ++day)
+        {
+            if (day <= static_cast<int>(std::size(plans)))
+                planNear(map, resources, construction, plans[day - 1], camp.center);
+            const auto start = std::chrono::steady_clock::now();
+            for (std::uint32_t t = 0; t < kTicksPerDay; ++t)
+                sim.tick(map, resources, construction);
+            const double ms = millisecondsSince(start);
+            totalMs += ms;
+            const GoodAmounts stock = construction.stockpiles().totalAvailable();
+            const DailyLedger &ledger = sim.yesterday();
+            std::printf("%3d %4zu %6u %4u %6u | %5u %5u %5u %6u %5u | %8llu %4u %5u | %6zu %7.0f\n", day, sim.population(), sim.housedCount(),
+                        sim.bedCount(), static_cast<unsigned>(sim.averageStandard()), stock[Good::Wood], stock[Good::Stone], stock[Good::Clay],
+                        stock[Good::Thatch], stock[Good::Food], static_cast<unsigned long long>(ledger.gathered.total()),
+                        ledger.gathered[Good::Food], ledger.eaten[Good::Food], construction.orderCount(), ms);
+        }
+        for (const std::string &event : sim.events())
+            std::printf("  %s\n", event.c_str());
+        // What foragers can still find around the camp, by good (patches of at least 1 kg).
+        GoodAmounts forage;
+        GoodAmounts forageMax;
+        std::size_t patches = 0;
+        for (std::size_t f = 0; f < map.forage().size(); ++f)
+        {
+            const LocalCoord at{map.forage().x[f], map.forage().y[f]};
+            if (std::abs(at.x - camp.center.x) > 60 || std::abs(at.y - camp.center.y) > 60)
+                continue;
+            const Good good = forageGood(map.forage().kind[f]);
+            ++patches;
+            forageMax[good] += static_cast<std::uint32_t>(map.forage().kilograms(f));
+            if (resources.forageRemaining(map, f) >= 1.0f)
+                forage[good] += static_cast<std::uint32_t>(resources.forageRemaining(map, f));
+        }
+        std::printf("forage within 60 tiles of the camp: %zu patches, now %s (at most %s)\n", patches, describeGoods(forage).c_str(),
+                    describeGoods(forageMax).c_str());
+        std::printf("%d day(s), %zu settlers at the end, simulated in %.0f ms (%.3f ms per tick)\n", days, sim.population(), totalMs,
+                    totalMs / (static_cast<double>(days) * kTicksPerDay));
+        return 0;
+    }
+
     int runLocalMap(const olam::World &world, std::string_view kind, const std::string &pngPath, std::optional<olam::LocalCoord> crop,
-                    float zoom, olam::LocalView view)
+                    float zoom, olam::LocalView view, int simulateDays)
     {
         using namespace olam;
         const SettlementConfig config;
@@ -511,6 +623,8 @@ namespace
         const SettlementMap &map = *result.map;
         logging::info(LogCategory::WorldGen, "Local map at ({}, {}) {} x {} generated in {:.0f} ms, hash 0x{:016X}", site->x,
                       site->y, map.width(), map.height(), millisecondsSince(start), hashSettlementMap(map));
+        if (simulateDays > 0)
+            return runSettlement(map, simulateDays);
 
         // World channel tiles under the map, by the local water class they become.
         {
@@ -654,6 +768,7 @@ int main(int argc, char *argv[])
     std::string savePath;
     std::string pngPath;
     std::string localSite;
+    int simulateDays = 0;
     std::optional<LocalCoord> localCrop;
     float localZoom = 0.0f;
     LocalView localView = LocalView::Terrain;
@@ -707,6 +822,15 @@ int main(int argc, char *argv[])
         {
             localSite = argv[++i];
         }
+        else if (arg == "--simulate" && hasValue)
+        {
+            const std::string_view value = argv[++i];
+            if (std::from_chars(value.data(), value.data() + value.size(), simulateDays).ec != std::errc{} || simulateDays < 1)
+            {
+                std::fprintf(stderr, "invalid --simulate, expected a number of days\n");
+                return 2;
+            }
+        }
         else if (arg == "--local-crop" && hasValue)
         {
             const std::string_view value = argv[++i];
@@ -757,7 +881,7 @@ int main(int argc, char *argv[])
                                  "[--local <x,y | river|coast|lake|forest|plain|mountain|dry> (--png = local map 1:4) "
                                  "[--local-crop <x>,<y> (768 x 768 at full resolution)] "
                                  "[--local-zoom <px per tile> (--png = 960 x 540 viewer preview centred on --local-crop)] "
-                                 "[--local-view <view name> (for the 1:4 / crop PNG)]]\n");
+                                 "[--local-view <view name> (for the 1:4 / crop PNG)] [--simulate <days> (settlers play-through)]]\n");
             return 2;
         }
     }
@@ -779,7 +903,7 @@ int main(int argc, char *argv[])
         return 1;
     logging::info(LogCategory::WorldGen, "World hash 0x{:016X}", hashWorld(*result.world).combined);
     if (!localSite.empty())
-        return runLocalMap(*result.world, localSite, pngPath, localCrop, localZoom, localView);
+        return runLocalMap(*result.world, localSite, pngPath, localCrop, localZoom, localView, simulateDays);
     if (!pngPath.empty() && !writeOverviewPng(*result.world, pngPath, std::max(1, config.width / 512)))
         logging::error(LogCategory::Core, "Could not write '{}'", pngPath);
 
