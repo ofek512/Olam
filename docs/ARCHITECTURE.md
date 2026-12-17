@@ -235,12 +235,12 @@ Plan: [4BPlan.md](../4BPlan.md). Data lives in `olam_settlement` (no SDL); tools
   clay 800, thatch 1200, food 1000 kg: a shelter and one house or dormitory, roofs included) and a campfire (a
   completed hearth outdoors). Settlers (12) are only a number until Phase 4C: `housingOf` compares them with the
   working beds, and the HUD shows how many still sleep at the camp. The build menus wait until the camp exists.
-- **Persistence**: blob version 5 (versions 1-4 still load). Per room it stores the id, building id, anchor
+- **Persistence**: blob version 6 (versions 1-5 still load). Per room it stores the id, building id, anchor
   (first tile), roof settings, function and built roof tiles; tiles are not saved. Loading detects rooms from
   the structures again and maps the saved ids onto them, rejecting a blob whose rooms do not match. Structures
   add furniture kind and facing, and (version 5) `replaces` and `demolition`: a renovation must follow a
   completed structure in the same place. Orders store their goods on site and source; stockpiles, reservations
-  (one larger than its stock is rejected) and room plans close the blob.
+  (one larger than its stock is rejected), room plans and (version 6) farm fields close the blob.
 - **Settlement saves** (4B.7, `SettlementSave.h`): `saves/<seed>_<x>_<y>.olamsettlement` holds a header (world
   seed, site, map size), the founding camp and the ResourceState and ConstructionState blobs; the map itself is
   regenerated. Loading checks the header and both blobs before changing anything. Ctrl+S in the local map saves the
@@ -261,6 +261,65 @@ Plan: [4BPlan.md](../4BPlan.md). Data lives in `olam_settlement` (no SDL); tools
   stockpile; the top bar shows settlers housed and still at camp, and a banner asks for the camp site first.
   It only returns `HudCommand`s; the app carries them out exactly like the matching keys, and ignores map clicks
   the HUD takes. Text is the 8 x 8 debug font for now.
+
+### Population and daily life (Phase 4C-4F)
+
+`SettlementSimulation` (`olam_settlement`, no SDL) owns the settlers of the active settlement and is ticked by the
+app's fixed 20 tps clock (`m_speed` ticks per clock tick: 1, 2, 4, 8; Space pauses), also while the world map is shown.
+
+- **Time**: 300 ticks an hour, 7200 a day (six real minutes at normal speed), 48 days a year; tick 0 is 6:00 of day
+  1. Walking (64/256 tile per tick, 5 tiles per real second) and work are faster than "real" time, as in other colony
+  games. Balancing numbers are plain data (`SimulationConfig`).
+- **Determinism**: settlers act in id order, and every random choice hashes the seed, the tick and a salt
+  (`roll`), so there is no generator state; the seed derives from the world seed and the site.
+- **Settlers** (`Population.h`): id (never reused), name, job, tile, current walk, task, carried goods, food and rest
+  (0..100000), bed, daily tallies and standard of living. A dense vector sorted by id: enough for tens to hundreds;
+  a struct-of-arrays layout waits for profiling at thousands.
+- **Walking** (`Pathfinding.h`): A* on the 4-neighbour tile grid, unit costs, Manhattan heuristic to a goal rectangle,
+  ties by tile index. Deep water is impassable, brooks and marshes are waded, completed walls block their edge
+  (doors, unfinished walls and furniture do not). Searches are confined to a window around start and goal
+  (at most 1024 tiles a side, 250 000 expanded tiles) with reused, stamp-cleared scratch buffers. A wall raised on a
+  walk makes the settler find another way; a settler walled in (three failed walks) climbs out to open ground.
+- **Tasks**: chosen when a settler has none, in order: eat when hungry (before bed at 60 %, else 35 %), sleep at night
+  (21:00-6:00) or when exhausted (bed, else the camp; no way there: where they stand), store carried goods, work,
+  idle. Work follows the job: Builder (build, roof), Hauler (supply blueprints, haul ground piles), Woodcutter,
+  Forager, Quarrier, Farmer; specialists help as laborers when their job has nothing. Laborers supply, build,
+  roof, haul piles, sow and harvest fields, then gather the goods below target, scarcest first (one that cannot be
+  found gives way to the next). Specialist gatherers stop at four times the target stock. Claims are not stored:
+  a finder skips targets other settlers' tasks name. Unreachable targets are skipped for 600 ticks. Tasks are not
+  saved; a loaded settler chooses again.
+- **Construction by workers**: confirmed orders are re-allocated every 150 ticks; haulers `pickUp` reservations at a
+  stockpile (claims keep two haulers off the same goods) and `dropOff` at the order's site, which makes paid-for
+  parts ReadyToBuild (`assignDelivered`; free parts at once). Builders stand on or next to a part (a wall can be
+  raised from outside), `beginConstruction` (cleared trees become a ground pile) and `addWork` one unit every two
+  ticks. Roofers work a few ticks per tile and then `buildRoof` takes the goods from the stockpiles (no roof hauling
+  yet). Debug V / C still work.
+- **Economy** (4D): felled trees (`fellTree`) and harvests become ground piles that laborers and haulers carry to the
+  nearest stockpile; foragers fill a basket from up to five patches (food, reeds as thatch, deadwood as wood);
+  quarriers cut stone or dig clay at the nearest deposit tile (deposits do not run out yet). Forage regrows a 48th
+  of a year each dawn. **Fields** (`ConstructionState::createField`, tile rectangles of fertile open ground, mean
+  fertility at least 40, trees cleared as laid out) are sown, grow for 6 days and yield 1-4 kg of food per tile by
+  fertility; crops live in the simulation. Wild food is far too scarce to feed a village (a play-through finds
+  20-60 kg within 120 m), so fields are the lasting food. A `DailyLedger` records gathered, eaten and built goods,
+  arrivals and departures.
+- **Housing**: beds are assigned when construction or the population changes: sleeping places of working bedrooms
+  and dormitories (limited by the room's sleeper cap), private rooms first, then by comfort; settlers keep a bed that
+  still exists.
+- **Standard of living** (4F, `scoreLiving`): at dawn from the day lived: housing (camp 10, communal 35 + comfort/3,
+  private 55 + 0.45 comfort) 40 %, food (mean fullness, 60 % counts as fed) 35 %, rest (bed 100, rough 40, scaled by
+  hours) 25 %, plus 4 points for each working kitchen, dining hall, shrine and infirmary.
+- **Growth** (4E): at dawn newcomers arrive at the camp (1 to 4) when beds are free, stored food lasts 7 days and
+  the average standard reaches 40; the lowest-id settler miserable (below 25) for three days leaves. No births or
+  deaths yet (Phase 5A).
+- **Saves**: blob `OLSM` version 1 (settlers, piles, ledgers, crops, job targets); settlement saves are version 2
+  (version 1 loads and re-spawns the camp's settlers).
+- **Viewer**: settlers are drawn per frame as quads in the job's colour with their load (`PopulationViews.h`), ground
+  piles and fields under them, then a night shade. A click selects a settler (panel: task, needs, bed, standard);
+  the People panel sets job targets and speed and shows yesterday's ledger and news. The view texture rebuilds on
+  resource changes at most every 3 s (gatherers change resources constantly; sprites follow at once).
+- **Headless**: `olam_generate --local <site> --simulate <days>` founds a camp, plans the five templates and a field
+  as a player might, and prints a line per day (population, beds, standard, stocks, food gathered and eaten) and the
+  time per tick (about 0.02-0.05 ms for 18 settlers, Release).
 
 ## World ownership
 

@@ -63,6 +63,9 @@ ctest --test-dir build -C Debug --output-on-failure
 # Templates (bottom bar): click to place a premade building blueprint, R turns it
 # Renovation: plan over finished work (stone over timber, door into a wall); Remove in blueprint mode plans demolition
 # Local map Ctrl+S saves the settlement (and world) to saves\<seed>_<x>_<y>.olamsettlement, Ctrl+L reloads it
+# Settlers: Space pause, - / = speed, LMB a settler for their panel; People (bottom bar) sets job targets
+# Confirmed blueprints (Enter) are hauled and built by the settlers; Structure menu > Field lays out a farm field
+.\build\Release\olam_generate.exe --seed 12345 --size 1024x512 --local forest --simulate 20   # headless play-through
 .\build\Release\olam_generate.exe --seed 12345 --size 2048x2048 --local river --png build\local.png
 # --local <x,y | river|coast|lake|forest|plain|mountain|dry>, --local-crop <x>,<y> for a full-res 768^2 crop
 ```

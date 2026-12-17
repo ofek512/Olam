@@ -79,10 +79,12 @@ Short status checklist. Full vision and rationale: [agent.MD](../agent.MD).
   - [x] 4B.7 Founding camp and first construction experience (`FoundingCamp`: player-chosen camp site, supply
         stockpile and campfire, 12 settlers housed / at camp; gathered goods go to stockpiles; `SettlementSave`:
         Ctrl+S / Ctrl+L, Enter restores, Shift+Enter founds afresh)
-- [ ] 4C First population
-- [ ] 4D First economy
-- [ ] 4E Immigration and growth
-- [ ] 4F Standard of living V0
+- [x] 4C First population (`SettlementSimulation`: settlers with A* walking, tasks, eating, sleeping, beds; haulers
+      and builders carry out confirmed blueprints; speed - / =, settler panel; `olam_generate --simulate <days>`)
+- [x] 4D First economy (jobs and targets, woodcutters, foragers, quarriers, farm fields and farmers, ground piles,
+      daily ledger, People panel)
+- [x] 4E Immigration and growth (newcomers for free beds, food and standard; miserable settlers leave)
+- [x] 4F Standard of living V0 (housing, food, rest, room services)
 
 ## Phase 5 — Deepen local gameplay
 
