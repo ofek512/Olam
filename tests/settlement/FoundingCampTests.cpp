@@ -152,30 +152,39 @@ OLAM_TEST(settlement_saves_round_trip)
     if (!map->forage().kind.empty())
         resources.harvestForage(*map, 0, 1.0f);
 
-    const std::vector<std::uint8_t> bytes = serializeSettlement(*map, resources, construction, camp);
+    SettlementSimulation sim(77);
+    sim.spawnSettlers(*map, camp.center, camp.settlers);
+    sim.setJobTarget(Job::Woodcutter, 2);
+    for (int i = 0; i < 500; ++i)
+        sim.tick(*map, resources, construction);
+    const std::vector<std::uint8_t> bytes = serializeSettlement(*map, resources, construction, camp, sim);
     const auto header = readSettlementHeader(bytes);
     OLAM_CHECK(header && header->worldSeed == map->worldSeed() && header->site == map->site() && header->width == map->width());
 
     ResourceState loadedResources;
     ConstructionState loadedConstruction;
     FoundingCamp loadedCamp;
-    OLAM_CHECK(!deserializeSettlement(*map, bytes, loadedResources, loadedConstruction, loadedCamp).has_value());
+    SettlementSimulation loadedSim;
+    OLAM_CHECK(!deserializeSettlement(*map, bytes, loadedResources, loadedConstruction, loadedCamp, loadedSim).has_value());
+    OLAM_CHECK(loadedSim.hash() == sim.hash() && loadedSim.population() == camp.settlers && loadedSim.jobTarget(Job::Woodcutter) == 2);
     OLAM_CHECK(loadedConstruction.hash() == construction.hash() && loadedConstruction.pendingRoomFunctionCount() == 1);
     OLAM_CHECK(loadedResources.serialize(*map) == resources.serialize(*map));
     OLAM_CHECK(loadedCamp.established && loadedCamp.center == camp.center && loadedCamp.stockpile == camp.stockpile &&
                loadedCamp.campfire == camp.campfire && loadedCamp.settlers == camp.settlers);
-    OLAM_CHECK(serializeSettlement(*map, loadedResources, loadedConstruction, loadedCamp) == bytes);
+    OLAM_CHECK(serializeSettlement(*map, loadedResources, loadedConstruction, loadedCamp, loadedSim) == bytes);
 
     // A save of another settlement, or a damaged one, is refused and changes nothing.
     auto foreign = bytes;
     foreign[8] ^= 0x01; // world seed
     ConstructionState untouched;
     FoundingCamp untouchedCamp;
+    SettlementSimulation untouchedSim;
     ResourceState untouchedResources;
-    OLAM_CHECK(deserializeSettlement(*map, foreign, untouchedResources, untouched, untouchedCamp).has_value());
+    OLAM_CHECK(deserializeSettlement(*map, foreign, untouchedResources, untouched, untouchedCamp, untouchedSim).has_value());
     auto truncated = bytes;
     truncated.resize(bytes.size() - 7);
-    OLAM_CHECK(deserializeSettlement(*map, truncated, untouchedResources, untouched, untouchedCamp).has_value());
+    OLAM_CHECK(deserializeSettlement(*map, truncated, untouchedResources, untouched, untouchedCamp, untouchedSim).has_value());
+    OLAM_CHECK(untouchedSim.population() == 0);
     OLAM_CHECK(untouched.structureCount() == 0 && !untouchedCamp.established && untouchedResources.changedForageCount() == 0);
     OLAM_CHECK(!readSettlementHeader(std::vector<std::uint8_t>{1, 2, 3}).has_value());
     OLAM_CHECK(settlementSavePath("saves", 12345, {7, 9}) == std::filesystem::path("saves") / "12345_7_9.olamsettlement");

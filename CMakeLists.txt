@@ -160,6 +160,7 @@ add_library(olam_settlement_views STATIC
     src/tools/settlement_viewer/ConstructionTool.cpp
     src/tools/settlement_viewer/ConstructionViews.cpp
     src/tools/settlement_viewer/SettlementHud.cpp
+    src/tools/settlement_viewer/PopulationViews.cpp
 )
 target_link_libraries(olam_settlement_views
     PUBLIC olam_settlement

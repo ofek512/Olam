@@ -98,6 +98,10 @@ namespace olam
         StockpileId storeGathered(LocalCoord tile, const GoodAmounts &goods);
         // Resets the per-settlement viewer state after a settlement was founded or loaded.
         void enterSettlement();
+        // Seed of the active settlement's simulation.
+        std::uint64_t simulationSeed() const;
+        // Speed steps 1, 2, 4, 8; 0 pauses.
+        void setSpeed(std::uint32_t speed);
         // Developer test harvest on the pinned, else hovered, local tile: gather forage (all with `all`) or fell a tree.
         void testHarvest(bool all);
         // Roof of the room on the pinned, else hovered, local tile: cycles its mode, or its material with `material`.
@@ -161,6 +165,10 @@ namespace olam
         // The founding camp; until it is placed the player chooses its site.
         FoundingConfig m_foundingConfig;
         FoundingCamp m_camp;
+        // The settlers' daily life (Phase 4C-4F), ticked `m_speed` times per simulation tick once the camp exists.
+        SettlementSimulation m_sim;
+        SettlerId m_selectedSettler;
+        std::uint32_t m_speed = 1;
         ConstructionTool m_buildTool;
         bool m_buildMode = false;
         bool m_instantBuild = false;

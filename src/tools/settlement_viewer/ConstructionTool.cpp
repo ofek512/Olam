@@ -55,6 +55,8 @@ namespace olam
             return "Stockpile";
         case BuildTool::Template:
             return "Template";
+        case BuildTool::Field:
+            return "Field";
         case BuildTool::Count:
             break;
         }
@@ -156,6 +158,7 @@ namespace olam
         case BuildTool::Remove:
         case BuildTool::Stockpile:
         case BuildTool::Template:
+        case BuildTool::Field:
         case BuildTool::Count:
             break;
         }
@@ -308,6 +311,19 @@ namespace olam
             }
             break;
         }
+        case BuildTool::Field:
+        {
+            const LocalCoord from = tileAt(anchor);
+            const LocalCoord to = clampRect(from, tileAt(cursor));
+            const PlacementError error = construction.checkField(map, resources, from, to);
+            for (const LocalCoord tile : tilesInRect(from, to))
+            {
+                PreviewItem item{StructureKind::Floor, {tile.x, tile.y}, error};
+                item.field = true;
+                items.push_back(item);
+            }
+            break;
+        }
         case BuildTool::Remove:
         {
             const LocalCoord from = tileAt(anchor);
@@ -365,6 +381,19 @@ namespace olam
             const LocalCoord to{items.back().edge.x, items.back().edge.y};
             const StockpileResult made = construction.createStockpile(map, resources, from, to,
                                                                       options.clearObstructions && options.stage == ConstructionStage::Completed);
+            result.woodKg = made.woodKg;
+            result.placed = made.id.isValid() ? 1 : 0;
+            result.skipped = made.id.isValid() ? 0 : 1;
+            result.skipReason = made.error;
+            return result;
+        }
+        if (m_tool == BuildTool::Field)
+        {
+            if (items.empty())
+                return result;
+            // Laying out a field clears its trees and shrubs (the settlers' first work on it).
+            const FieldResult made = construction.createField(map, resources, {items.front().edge.x, items.front().edge.y},
+                                                              {items.back().edge.x, items.back().edge.y}, true);
             result.woodKg = made.woodKg;
             result.placed = made.id.isValid() ? 1 : 0;
             result.skipped = made.id.isValid() ? 0 : 1;

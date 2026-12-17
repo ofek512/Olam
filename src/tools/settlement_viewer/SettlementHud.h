@@ -2,6 +2,7 @@
 
 #include "core/ui/UiContext.h"
 #include "settlement/ConstructionState.h"
+#include "settlement/SettlementSimulation.h"
 #include "tools/settlement_viewer/ConstructionTool.h"
 #include "tools/settlement_viewer/ConstructionViews.h"
 
@@ -23,6 +24,8 @@ namespace olam
         Furniture,
         // Phase 4B.6: premade buildings.
         Templates,
+        // Phase 4C-4F: jobs, the economy and events (not a build menu).
+        People,
         Count,
     };
 
@@ -53,6 +56,11 @@ namespace olam
         // Phase 4B.6/4B.7: the template tool with `buildingTemplate`, and the founding camp on the suggested site.
         SelectTemplate,
         PlaceCampDefault,
+        // Phase 4C/4D: specialists wanted for `job` (`value`), and the simulation speed (`value`, 0 pauses).
+        SetJobTarget,
+        SetSpeed,
+        // Phase 4D: on the selected field.
+        RemoveField,
     };
 
     struct HudCommand
@@ -64,6 +72,8 @@ namespace olam
         RoomFunction function = RoomFunction::Unassigned;
         RoofMode roofMode = RoofMode::Auto;
         TemplateKind buildingTemplate = TemplateKind::TemporaryShelter;
+        Job job = Job::Laborer;
+        std::uint32_t value = 0;
     };
 
     // Settlement totals for the resource bar, recomputed only when the construction state changes.
@@ -104,6 +114,12 @@ namespace olam
         // (the build menus wait until then).
         std::uint32_t settlers = 0;
         bool campPending = false;
+        // The settlement's people (Phase 4C), the selected settler, and the speed (0 paused, else 1, 2, 4 or 8).
+        const SettlementSimulation *sim = nullptr;
+        SettlerId settler;
+        std::uint32_t speed = 1;
+        // Field on the selected tile (Phase 4D).
+        FieldId field;
     };
 
     // Screen space the bars take, so other panels can keep clear.

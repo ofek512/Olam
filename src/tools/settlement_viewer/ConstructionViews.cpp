@@ -324,13 +324,17 @@ namespace olam
         for (const PreviewItem &item : items)
         {
             Rgba color{80, 220, 90, 150};
+            // Zones (stockpiles, fields) are marked whole: any hard error rejects them; fields clear obstructions.
+            const bool zone = item.stockpile || item.field;
+            const bool rejected = item.field ? item.error != PlacementError::None && !isClearable(item.error)
+                                             : (item.stockpile ? item.error != PlacementError::None : !placementAllowed(item.error, options));
             if (tool.tool() == BuildTool::Remove)
                 color = {235, 60, 50, 170};
-            else if (item.stockpile ? item.error != PlacementError::None : !placementAllowed(item.error, options))
+            else if (rejected)
                 color = {235, 60, 50, 150};
             else if (item.error != PlacementError::None)
                 color = {240, 210, 60, 160};
-            if (item.stockpile)
+            if (zone)
                 color[3] = 90;
             itemQuads(item, item.flipped, color, thickness, out);
         }

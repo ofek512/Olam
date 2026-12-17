@@ -6,6 +6,7 @@
 #include "tools/settlement_viewer/LocalSprites.h"
 #include "tools/settlement_viewer/LocalViews.h"
 
+#include <chrono>
 #include <span>
 #include <vector>
 
@@ -60,6 +61,7 @@ namespace olam
         std::vector<StructureQuad> m_structureQuads;
         double m_structureMs = 0.0;
         std::uint64_t m_stateRevision = 0;
+        std::chrono::steady_clock::time_point m_lastRebuild{};
         LocalView m_view = LocalView::Terrain;
         bool m_hillshade = true;
         bool m_dirty = true;

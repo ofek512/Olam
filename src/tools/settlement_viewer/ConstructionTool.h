@@ -29,6 +29,8 @@ namespace olam
         Stockpile,
         // Phase 4B.6: a premade building.
         Template,
+        // Phase 4D: a farm field (a zone, like a stockpile).
+        Field,
         Count,
     };
 
@@ -59,6 +61,8 @@ namespace olam
         bool stockpile = false;
         // Doors only: swings towards the first tile of edgeTiles().
         bool flipped = false;
+        // A tile of a field being marked (kind is then unused).
+        bool field = false;
     };
 
     struct ToolResult

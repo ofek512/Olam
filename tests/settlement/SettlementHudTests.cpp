@@ -235,3 +235,24 @@ OLAM_TEST(hud_offers_templates_and_waits_for_the_camp)
     OLAM_CHECK(commands.size() == 1 && commands.front().action == HudAction::SelectTemplate &&
                commands.front().buildingTemplate == TemplateKind::SmallHouse);
 }
+
+OLAM_TEST(hud_people_panel_sets_jobs_and_speed)
+{
+    const ConstructionState construction;
+    ConstructionTool tool;
+    SettlementSimulation sim;
+    HudState state;
+    HudModel model{construction, tool};
+    model.sim = &sim;
+
+    // The People button opens the panel (no build mode needed); + asks for one more specialist.
+    click(model, state, "People");
+    OLAM_CHECK(state.menu == HudMenu::People);
+    auto commands = click(model, state, "+");
+    OLAM_CHECK(commands.size() == 1 && commands.front().action == HudAction::SetJobTarget && commands.front().job == Job::Builder &&
+               commands.front().value == 1);
+    commands = click(model, state, "x4");
+    OLAM_CHECK(commands.size() == 1 && commands.front().action == HudAction::SetSpeed && commands.front().value == 4);
+    commands = click(model, state, "||");
+    OLAM_CHECK(commands.size() == 1 && commands.front().action == HudAction::SetSpeed && commands.front().value == 0);
+}

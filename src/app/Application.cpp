@@ -2,6 +2,7 @@
 
 #include "core/files/FileSystem.h"
 #include "core/logging/Log.h"
+#include "core/random/Seed.h"
 #include "render/debug_render/TextPanel.h"
 #include "render/renderer/Renderer.h"
 #include "render/ui/UiRenderer.h"
@@ -10,6 +11,7 @@
 #include "settlement/SettlementSave.h"
 #include "settlement/SiteSelection.h"
 #include "tools/settlement_viewer/LocalTileInspector.h"
+#include "tools/settlement_viewer/PopulationViews.h"
 #include "tools/settlement_viewer/SettlementDebugRenderer.h"
 #include "tools/world_viewer/TileInspector.h"
 #include "tools/world_viewer/WorldDebugRenderer.h"
@@ -253,6 +255,8 @@ namespace olam
         m_construction = ConstructionState{};
         m_camp = FoundingCamp{};
         m_camp.settlers = m_foundingConfig.settlers;
+        m_sim = SettlementSimulation(simulationSeed());
+        m_selectedSettler = {};
         m_siteWarnings = siteWarnings(*m_world, *site, m_settlementConfig);
         enterSettlement();
         for (const std::string &warning : m_siteWarnings)
@@ -303,7 +307,9 @@ namespace olam
             setStatus("No camp here");
             return false;
         }
-        setStatus(std::format("{} settlers made camp at ({}, {}) with {}. Build them shelter: B, or Templates below.", m_camp.settlers,
+        m_sim = SettlementSimulation(simulationSeed());
+        m_sim.spawnSettlers(*m_settlement, center, m_camp.settlers);
+        setStatus(std::format("{} settlers made camp at ({}, {}) with {}. Plan them shelter (Templates below): they build it.", m_camp.settlers,
                               center.x, center.y, describeGoods(m_foundingConfig.goods)));
         return true;
     }
@@ -318,7 +324,7 @@ namespace olam
         // A settlement is only reproducible with its world, so that is saved too.
         saveCurrentWorld();
         const std::filesystem::path path = settlementPath();
-        const std::vector<std::uint8_t> bytes = serializeSettlement(*m_settlement, m_resourceState, m_construction, m_camp);
+        const std::vector<std::uint8_t> bytes = serializeSettlement(*m_settlement, m_resourceState, m_construction, m_camp, m_sim);
         if (!files::writeBinaryFile(path, bytes))
         {
             setStatus(std::format("Could not write '{}'", path.string()));
@@ -337,13 +343,14 @@ namespace olam
             setStatus(std::format("No saved settlement at '{}' (Ctrl+S saves)", path.string()));
             return false;
         }
-        if (auto error = deserializeSettlement(*m_settlement, *bytes, m_resourceState, m_construction, m_camp))
+        if (auto error = deserializeSettlement(*m_settlement, *bytes, m_resourceState, m_construction, m_camp, m_sim, simulationSeed()))
         {
             setStatus(std::format("Cannot load '{}': {}", path.string(), *error));
             return false;
         }
         m_selectedOrder = {};
         m_extendOrder = false;
+        m_selectedSettler = {};
         m_buildTool.cancelDrag();
         m_localPinned.reset();
         if (m_camp.established)
@@ -418,7 +425,11 @@ namespace olam
                              selectedRoom(),
                              selectedStockpile(),
                              m_camp.settlers,
-                             !m_camp.established};
+                             !m_camp.established,
+                             &m_sim,
+                             m_selectedSettler,
+                             m_simulationClock.paused() ? 0u : m_speed,
+                             m_localPinned ? m_construction.fieldAt(*m_localPinned) : FieldId{}};
         const std::vector<HudCommand> commands = buildSettlementHud(m_ui, model, m_hud);
         m_ui.end();
         applyHud(commands);
@@ -428,6 +439,11 @@ namespace olam
         const bool ctrl = m_input.isDown(Key::LeftCtrl) || m_input.isDown(Key::RightCtrl);
         if (ctrl && m_input.wasPressed(Key::S))
             saveSettlement();
+        // Speed: - slower, = faster (Space pauses).
+        if (m_input.wasPressed(Key::Minus))
+            setSpeed(std::max<std::uint32_t>(1, m_speed / 2));
+        if (m_input.wasPressed(Key::Equals))
+            setSpeed(std::min<std::uint32_t>(8, m_speed * 2));
         if (ctrl && m_input.wasPressed(Key::L))
             loadSettlement();
 
@@ -478,13 +494,26 @@ namespace olam
         }
         else if (mapClick)
         {
-            // A click selects the tile (its room and stockpile show in the HUD); clicking it again releases it.
+            // A click on a settler selects them; elsewhere it selects the tile (its room and stockpile show in the
+            // HUD), and clicking the tile again releases it.
             const Vec2 mouseMap = localMouse();
+            const float reach = std::max(0.7f, 6.0f / m_localCamera.zoom());
             const LocalCoord tile{static_cast<std::int32_t>(std::floor(mouseMap.x)), static_cast<std::int32_t>(std::floor(mouseMap.y))};
-            if (!contains(*m_settlement, mouseMap) || (m_localPinned && *m_localPinned == tile))
+            if (const SettlerId near = settlerNear(m_sim, mouseMap, reach); near.isValid())
+            {
+                m_selectedSettler = near == m_selectedSettler ? SettlerId{} : near;
                 m_localPinned.reset();
+            }
+            else if (!contains(*m_settlement, mouseMap) || (m_localPinned && *m_localPinned == tile))
+            {
+                m_selectedSettler = {};
+                m_localPinned.reset();
+            }
             else
+            {
+                m_selectedSettler = {};
                 m_localPinned = tile;
+            }
         }
 
         if (m_input.wasPressed(Key::G))
@@ -546,7 +575,7 @@ namespace olam
         PlacementOptions options = buildOptions();
         // Plans join the selected order while it is being drawn or edited, else start a new one.
         // Demolitions planned with Remove are blueprints too.
-        if (options.stage == ConstructionStage::Planned && tool != BuildTool::Stockpile)
+        if (options.stage == ConstructionStage::Planned && tool != BuildTool::Stockpile && tool != BuildTool::Field)
             options.order = m_extendOrder && m_construction.order(m_selectedOrder) ? m_selectedOrder : m_construction.createOrder();
         const ToolResult result = m_buildTool.commit(*m_settlement, m_resourceState, m_construction, mouse, options);
         m_woodKg += result.woodKg;
@@ -577,6 +606,12 @@ namespace olam
                 status += std::format(", planned {} demolition(s) in order #{} (builders salvage half the cost)", result.demolitions,
                                       options.order.value);
             setStatus(std::move(status));
+            return;
+        }
+        if (tool == BuildTool::Field)
+        {
+            setStatus(result.placed > 0 ? "Field laid out: farmers (and idle laborers) sow it, harvest comes in a few days"
+                                        : std::format("Cannot lay out a field there: {}", toString(result.skipReason)));
             return;
         }
         if (tool == BuildTool::Template)
@@ -787,6 +822,17 @@ namespace olam
                 break;
             case HudAction::CloseSelection:
                 m_localPinned.reset();
+                m_selectedSettler = {};
+                break;
+            case HudAction::SetJobTarget:
+                m_sim.setJobTarget(c.job, c.value);
+                break;
+            case HudAction::SetSpeed:
+                setSpeed(c.value);
+                break;
+            case HudAction::RemoveField:
+                if (m_localPinned && m_construction.removeField(m_construction.fieldAt(*m_localPinned)))
+                    setStatus("Field removed");
                 break;
             case HudAction::ConfirmOrder:
             case HudAction::DeliverOrder:
@@ -987,7 +1033,30 @@ namespace olam
 
     void Application::simulationTick()
     {
-        // World simulation hooks in here.
+        // World simulation hooks in here. The active settlement lives on while the world map is shown.
+        if (!m_settlement || !m_camp.established)
+            return;
+        for (std::uint32_t i = 0; i < m_speed; ++i)
+            m_sim.tick(*m_settlement, m_resourceState, m_construction);
+    }
+
+    std::uint64_t Application::simulationSeed() const
+    {
+        const WorldCoord site = m_settlement->site();
+        return deriveSeed(m_settlement->worldSeed() ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(site.x)) << 32 |
+                                                       static_cast<std::uint32_t>(site.y)),
+                          seedId("SETTLERS"));
+    }
+
+    void Application::setSpeed(std::uint32_t speed)
+    {
+        if (speed == 0)
+        {
+            m_simulationClock.setPaused(true);
+            return;
+        }
+        m_speed = std::clamp<std::uint32_t>(speed, 1, 8);
+        m_simulationClock.setPaused(false);
     }
 
     void Application::updateCamera(double deltaTime)
@@ -1026,7 +1095,27 @@ namespace olam
         if (m_mode == Mode::Local)
         {
             m_settlementRenderer->draw(*m_renderer, m_localCamera, *m_settlement, &m_resourceState);
+            {
+                // Fields lie on the ground, under everything built.
+                std::vector<StructureQuad> fields;
+                collectFieldQuads(m_construction, m_sim, m_localCamera.visibleWorldRect(), fields);
+                SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, fields);
+            }
             m_settlementRenderer->drawStructures(*m_renderer, m_localCamera, m_construction, m_roomOverlay);
+            {
+                // Phase 4C: goods on the ground, the settlers, then the night over everything on the map.
+                const Rect visible = m_localCamera.visibleWorldRect();
+                std::vector<StructureQuad> quads;
+                collectPileQuads(m_sim, visible, quads);
+                SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, quads);
+                collectSettlerQuads(m_sim, visible, m_localCamera.zoom(), m_selectedSettler, quads);
+                SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, quads);
+                if (const std::uint8_t dark = m_camp.established ? nightAlpha(m_sim.minuteOfDay()) : 0; dark > 0)
+                {
+                    quads.assign(1, {visible, {10, 14, 40, dark}});
+                    SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, quads);
+                }
+            }
             const Vec2 mouseMap = localMouse();
             if (!m_camp.established && contains(*m_settlement, mouseMap))
             {
@@ -1185,6 +1274,7 @@ namespace olam
                                       "T roof mode  Shift+T roof material  O roofs / rooms overlay",
                                       "HUD: build menu below, LMB a room or stockpile for its panel",
                                       "Ctrl+S save settlement (and world)  Ctrl+L reload it",
+                                      "Space pause  - / = speed  LMB a settler for their panel  People: jobs",
                                       "B build mode  M world map  ` overlay  Esc quit",
                                   });
         if (m_buildMode)

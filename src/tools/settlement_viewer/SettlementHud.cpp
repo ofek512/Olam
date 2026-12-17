@@ -1,6 +1,7 @@
 #include "tools/settlement_viewer/SettlementHud.h"
 
 #include "settlement/FoundingCamp.h"
+#include "tools/settlement_viewer/PopulationViews.h"
 
 #include <algorithm>
 #include <format>
@@ -135,7 +136,21 @@ namespace olam
             // The longest text that fits; the settlers' housing goes last.
             std::vector<std::string> candidates = {beds + "   " + rooms, beds};
             UiColor color = UiContext::kDim;
-            if (model.settlers > 0)
+            if (model.sim && model.sim->population() > 0)
+            {
+                // Phase 4C-4F: the clock and how the people live.
+                const SettlementSimulation &sim = *model.sim;
+                const auto population = static_cast<std::uint32_t>(sim.population());
+                const std::string clock = clockText(sim.day(), sim.minuteOfDay()) +
+                                          (model.speed == 0 ? " paused" : std::format(" x{}", model.speed));
+                const std::string people = std::format("Pop {}: {} housed, {} at camp", population, sim.housedCount(),
+                                                       population - std::min(population, sim.housedCount()));
+                const std::string living = std::format("Living {}", sim.averageStandard());
+                candidates = {clock + "   " + people + "   " + living + "   " + rooms, clock + "   " + people + "   " + living,
+                              clock + "   " + people, clock};
+                color = sim.housedCount() < population ? UiContext::kWarning : UiContext::kGood;
+            }
+            else if (model.settlers > 0)
             {
                 const Housing h = housingOf(model.settlers, t.privateBeds + t.communalBeds);
                 const std::string settlers = std::format("Settlers {}: {} housed, {} at camp", model.settlers, h.housed, h.homeless);
@@ -221,12 +236,15 @@ namespace olam
                 c.tool = BuildTool::Remove;
                 out.push_back(c);
             }
+            if (ui.button(row.next(), "People", state.menu == HudMenu::People, true,
+                          "Jobs, the economy and the settlement's news.\nSettlers haul, build and gather by themselves."))
+                state.menu = state.menu == HudMenu::People ? HudMenu::None : HudMenu::People;
             row.x += kGap * 3.0f;
-            row.w = 240.0f;
-            if (ui.button(row.next(), model.instantBuild ? "Instant (dev)" : "Blueprints", model.instantBuild, true,
-                          "Blueprints are planned, supplied from stockpiles and built.\nInstant building is a free developer "
-                          "shortcut [I]."))
+            if (ui.button(row.next(), model.instantBuild ? "Instant" : "Blueprint", model.instantBuild, true,
+                          "Blueprints are planned, supplied from stockpiles and built\nby the settlers. Instant building is a free "
+                          "developer shortcut [I]."))
                 out.push_back(command(HudAction::ToggleInstant));
+            row.w = 238.0f;
             if (ui.button(row.next(), std::format("Overlay: {}", toString(model.overlay)), false, true,
                           "Show roofs, rooms in colour, or neither [O]"))
                 out.push_back(command(HudAction::CycleOverlay));
@@ -235,7 +253,8 @@ namespace olam
                 row.w = 128.0f;
                 if (ui.button(row.next(), "Done", false, true, "Leave build mode [Esc]"))
                 {
-                    state.menu = HudMenu::None;
+                    if (state.menu != HudMenu::People)
+                        state.menu = HudMenu::None;
                     out.push_back(command(HudAction::LeaveBuildMode));
                 }
                 std::string hint;
@@ -276,7 +295,7 @@ namespace olam
 
         void buildMenu(UiContext &ui, const HudModel &model, HudState &state, std::vector<HudCommand> &out)
         {
-            if (state.menu == HudMenu::None || !model.buildMode)
+            if (state.menu == HudMenu::None || state.menu == HudMenu::People || !model.buildMode)
                 return;
             const Vec2 view = ui.viewport();
             const float rows = state.menu == HudMenu::Furniture ? 3.0f : 2.0f;
@@ -299,6 +318,14 @@ namespace olam
                         c.tool = kTools[i];
                         out.push_back(c);
                     }
+                }
+                if (ui.button(first.next(), "Field", model.tool.tool() == BuildTool::Field, true,
+                              "Drag a farm field on fertile open ground (trees are cleared).\nFarmers and laborers sow it; the "
+                              "harvest is the settlement's lasting food."))
+                {
+                    HudCommand c = command(HudAction::SelectTool);
+                    c.tool = BuildTool::Field;
+                    out.push_back(c);
                 }
                 materialRow(ui, model, {kPad * 2.0f, top + kPad + kButtonH + kGap, 272.0f}, out);
                 return;
@@ -569,6 +596,167 @@ namespace olam
                 out.push_back(command(HudAction::RemoveStockpile));
         }
 
+        // Jobs (left), the economy and the news (right), above the bottom bar.
+        void peoplePanel(UiContext &ui, const HudModel &model, const HudState &state, std::vector<HudCommand> &out)
+        {
+            if (state.menu != HudMenu::People || !model.sim)
+                return;
+            const SettlementSimulation &sim = *model.sim;
+            const Vec2 view = ui.viewport();
+            const float rows = static_cast<float>(kJobCount) + 1.0f;
+            const float h = kPad * 2.0f + rows * (kButtonH + 4.0f) + line() * 2.0f;
+            const float w = std::min(view.x - kSidePanelW - kPad * 3.0f, 1240.0f);
+            const Rect r{kPad, view.y - kHudBottomBar - h - 4.0f, std::max(w, 600.0f), h};
+            ui.panel(r);
+            const float x = r.x + kPad;
+            float y = r.y + kPad;
+            ui.text({x, y}, std::format("Jobs ({} settlers)", sim.population()));
+            y += line();
+            for (std::size_t j = 0; j < kJobCount; ++j)
+            {
+                const auto job = static_cast<Job>(j);
+                ui.fill({x, y + 7.0f, 14.0f, 14.0f}, jobColor(job));
+                const std::uint32_t count = sim.jobCount(job);
+                if (job == Job::Laborer)
+                {
+                    ui.text({x + 22.0f, y + 6.0f}, std::format("{:<11}{:>3}  (everyone else)", toString(job), count));
+                }
+                else
+                {
+                    const std::uint32_t target = sim.jobTarget(job);
+                    ui.text({x + 22.0f, y + 6.0f}, std::format("{:<11}{:>3} / {}", toString(job), count, target));
+                    const float bx = x + 22.0f + UiContext::textWidth("Quarrier     99 / 99") + kGap;
+                    if (ui.button({bx, y, kButtonH, kButtonH}, "-", false, target > 0, describe(job)))
+                    {
+                        HudCommand c = command(HudAction::SetJobTarget);
+                        c.job = job;
+                        c.value = target - 1;
+                        out.push_back(c);
+                    }
+                    if (ui.button({bx + kButtonH + 4.0f, y, kButtonH, kButtonH}, "+", false, true, describe(job)))
+                    {
+                        HudCommand c = command(HudAction::SetJobTarget);
+                        c.job = job;
+                        c.value = target + 1;
+                        out.push_back(c);
+                    }
+                }
+                y += kButtonH + 4.0f;
+            }
+            // Speed.
+            Row speeds{x, y + 4.0f, 64.0f};
+            ui.text({x, speeds.y + 6.0f}, "Speed");
+            speeds.x += UiContext::textWidth("Speed ") + kGap;
+            for (const std::uint32_t speed : {0u, 1u, 2u, 4u, 8u})
+            {
+                const std::string label = speed == 0 ? "||" : std::format("x{}", speed);
+                if (ui.button(speeds.next(), label, model.speed == speed, true, "Pause [Space], slower [-], faster [=]"))
+                {
+                    HudCommand c = command(HudAction::SetSpeed);
+                    c.value = speed;
+                    out.push_back(c);
+                }
+            }
+
+            // Economy: yesterday's ledger and the stores.
+            const float ex = r.x + 640.0f;
+            if (ex + 300.0f > r.x + r.w)
+                return;
+            float ey = r.y + kPad;
+            const DailyLedger &ledger = sim.yesterday();
+            ui.text({ex, ey}, std::format("Yesterday (day {})", ledger.day));
+            ey += line();
+            ui.text({ex, ey}, "Gathered " + describeGoods(ledger.gathered), UiContext::kGood);
+            ey += line();
+            ui.text({ex, ey}, "Eaten    " + describeGoods(ledger.eaten));
+            ey += line();
+            ui.text({ex, ey}, "Building " + describeGoods(ledger.built));
+            ey += line();
+            const std::uint32_t days = sim.foodDays(model.construction);
+            ui.text({ex, ey}, std::format("Food lasts {} day(s)   on the ground {}", days, describeGoods(sim.pilesTotal())),
+                    days < 5 ? UiContext::kWarning : UiContext::kText);
+            ey += line();
+            ui.text({ex, ey}, std::format("Living standard {}   beds {}   arrived {}  left {}", sim.averageStandard(), sim.bedCount(),
+                                          ledger.arrived, ledger.left));
+            ey += line() * 1.5f;
+            const auto &events = sim.events();
+            for (std::size_t i = events.size() > 4 ? events.size() - 4 : 0; i < events.size(); ++i)
+            {
+                ui.text({ex, ey}, events[i], UiContext::kDim);
+                ey += line();
+            }
+        }
+
+        void fieldPanel(UiContext &ui, const HudModel &model, Stack &stack, std::vector<HudCommand> &out)
+        {
+            const Field *field = model.construction.field(model.field);
+            if (!field || !model.sim)
+                return;
+            const Crop crop = model.sim->crop(model.field);
+            const float h = kPad * 2.0f + line() * 3.0f + kButtonH;
+            const Rect r = sideRect(ui, stack, h);
+            ui.panel(r);
+            if (closeButton(ui, r))
+                out.push_back(command(HudAction::CloseSelection));
+            const float x = r.x + kPad;
+            float y = r.y + kPad;
+            ui.text({x, y}, std::format("Field #{} ({} x {} tiles), fertility {}", model.field.value, field->max.x - field->min.x + 1,
+                                        field->max.y - field->min.y + 1, field->fertility));
+            y += line();
+            std::string state = std::format("Crop {}", toString(crop.stage));
+            if (crop.stage == CropStage::Growing)
+                state += std::format(", {}% grown", crop.growth / 10);
+            ui.fill({x, y + 2.0f, 14.0f, 14.0f}, cropColor(crop));
+            ui.text({x + 22.0f, y}, state, crop.stage == CropStage::Ripe ? UiContext::kGood : UiContext::kText);
+            y += line();
+            ui.text({x, y}, std::format("Harvest about {} kg of food every {} days", model.sim->expectedYield(*field),
+                                        model.sim->config().growDays),
+                    UiContext::kDim);
+            y += line();
+            if (ui.button({x, y, 260.0f, kButtonH}, "Remove field", false, true, "The crop is lost"))
+                out.push_back(command(HudAction::RemoveField));
+        }
+
+        void settlerPanel(UiContext &ui, const HudModel &model, Stack &stack, std::vector<HudCommand> &out)
+        {
+            const Settler *s = model.sim ? model.sim->settler(model.settler) : nullptr;
+            if (!s)
+                return;
+            const float h = kPad * 2.0f + line() * 7.0f;
+            const Rect r = sideRect(ui, stack, h);
+            ui.panel(r);
+            if (closeButton(ui, r))
+                out.push_back(command(HudAction::CloseSelection));
+            const float x = r.x + kPad;
+            float y = r.y + kPad;
+            ui.fill({x, y + 2.0f, 14.0f, 14.0f}, jobColor(s->job));
+            ui.text({x + 22.0f, y}, std::format("{}, {}", s->name, toString(s->job)));
+            y += line();
+            std::string doing = std::string(toString(s->task.kind));
+            if (s->walking())
+                doing += " (walking)";
+            if (!s->carrying.empty())
+                doing += ", carrying " + describeGoods(s->carrying);
+            ui.text({x, y}, "Now " + doing);
+            y += line();
+            const int food = s->food * 100 / kNeedFull;
+            const int rest = s->rest * 100 / kNeedFull;
+            ui.text({x, y}, std::format("Fed {}%   rested {}%", food, rest), food < 30 || rest < 20 ? UiContext::kWarning : UiContext::kText);
+            y += line();
+            std::string bed = "Sleeps at the camp";
+            if (s->bed.isValid())
+                bed = std::format("{} bed (room comfort {})", s->housing == HousingKind::Private ? "Private" : "Shared", s->comfort);
+            ui.text({x, y}, bed, s->bed.isValid() ? UiContext::kText : UiContext::kWarning);
+            y += line();
+            const LivingStandard &l = s->standard;
+            ui.text({x, y}, std::format("Living standard {}", l.total), l.total < 30 ? UiContext::kWarning : UiContext::kGood);
+            y += line();
+            ui.text({x, y}, std::format("housing {}  food {}  rest {}  services +{}", l.housing, l.food, l.rest, l.services), UiContext::kDim);
+            y += line();
+            if (s->unhappyDays > 0)
+                ui.text({x, y}, std::format("Miserable for {} day(s): may leave", s->unhappyDays), UiContext::kWarning);
+        }
+
     } // namespace
 
     SettlementTotals computeTotals(const ConstructionState &construction)
@@ -608,7 +796,10 @@ namespace olam
         }
         bottomBar(ui, model, state, out);
         buildMenu(ui, model, state, out);
+        peoplePanel(ui, model, state, out);
         Stack stack{ui.viewport().y - kHudBottomBar};
+        settlerPanel(ui, model, stack, out);
+        fieldPanel(ui, model, stack, out);
         roomPanel(ui, model, stack, out);
         stockpilePanel(ui, model, stack, out);
         if (model.buildMode)

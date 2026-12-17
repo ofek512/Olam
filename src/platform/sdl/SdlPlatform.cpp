@@ -88,6 +88,12 @@ namespace olam
                 return Key::Space;
             case SDL_SCANCODE_PERIOD:
                 return Key::Period;
+            case SDL_SCANCODE_MINUS:
+            case SDL_SCANCODE_KP_MINUS:
+                return Key::Minus;
+            case SDL_SCANCODE_EQUALS:
+            case SDL_SCANCODE_KP_PLUS:
+                return Key::Equals;
             case SDL_SCANCODE_GRAVE:
                 return Key::Grave;
             case SDL_SCANCODE_LSHIFT:

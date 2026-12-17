@@ -65,6 +65,9 @@ namespace olam
         // Rooms and roofs (local map).
         T,
         O,
+        // Simulation speed (local map, Phase 4C).
+        Minus,
+        Equals,
         Count,
     };
 

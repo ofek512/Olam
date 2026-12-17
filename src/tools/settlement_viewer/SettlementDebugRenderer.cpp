@@ -28,11 +28,16 @@ namespace olam
     void SettlementDebugRenderer::draw(Renderer &renderer, const Camera2D &camera, const SettlementMap &map, const ResourceState *state)
     {
         const std::uint64_t revision = state ? state->revision() : 0;
-        if (revision != m_stateRevision)
+        // Gatherers change the resources every few seconds and a rebuild redraws the whole map, so resource changes
+        // refresh it at most every few seconds (tree crown and forage sprites follow at once anyway).
+        const auto now = std::chrono::steady_clock::now();
+        if (revision != m_stateRevision && now - m_lastRebuild >= std::chrono::seconds(3))
         {
             m_stateRevision = revision;
             m_dirty = true;
         }
+        if (m_dirty)
+            m_lastRebuild = now;
         if (m_dirty)
             rebuild(renderer, map, state);
 
