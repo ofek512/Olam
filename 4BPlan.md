@@ -2,7 +2,7 @@
 
 ## Modular Construction, Buildings, Rooms and Founding Camp
 
-**Status:** Planned  
+**Status:** Complete (4B.1 - 4B.7)  
 **Prerequisite:** Phase 4A.5 — Local Ecology and Natural Resources  
 **Next phase:** Phase 4C — First Population
 
@@ -768,8 +768,8 @@ It does not yet have a functioning population economy.
 - [x] 4B.3 — Room detection and automatic roofs
 - [x] 4B.4 — Room functions, furniture and housing
 - [x] 4B.5 — Material costs, stockpiles and construction bookkeeping
-- [ ] 4B.6 — Templates, extensions and renovations
-- [ ] 4B.7 — Founding camp and first construction experience
+- [x] 4B.6 — Templates, extensions and renovations
+- [x] 4B.7 — Founding camp and first construction experience
 
 Each sub-phase must be independently testable.
 

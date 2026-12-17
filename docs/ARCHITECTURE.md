@@ -87,7 +87,7 @@ Tests: one executable per library (`olam_core_tests`, `olam_world_tests`, `olam_
   overlay; the viewer's test harvest (G gather 1 kg or fell a tree, Shift+G all, Y one year) edits it.
 - Persistence: `ResourceState::serialize` / `deserialize` give a versioned binary blob bound to the map's world
   seed and site (round trip tested). A save needs the world, the settlement site and this blob, since the map
-  itself is regenerated. Writing it into a save file is left to Phase 4B, when settlements get saved.
+  itself is regenerated. Settlement saves (Phase 4B.7) embed it.
 - Sites: any land tile far enough from the world edge (`siteError`); harsh sites only produce warnings
   (`siteWarnings`). The app holds one active settlement; founding elsewhere replaces it, a new world drops it.
 - Generation details: [WORLD_GENERATION.md](WORLD_GENERATION.md#local-maps-phase-4a).
@@ -135,8 +135,8 @@ Plan: [4BPlan.md](../4BPlan.md). Data lives in `olam_settlement` (no SDL); tools
   row-major, so a rectangle query is one ordered range per row: O(rows · log n + k). Memory follows the number
   of structures (~100 B each including map nodes), never the 9.4 M map tiles. Ids are assigned in order and
   never reused (no slot map needed: stale ids simply resolve to nothing). `hash()` and a versioned
-  `serialize` / `deserialize` blob bound to world seed and site are tested; writing it to a settlement save
-  file is Phase 4B.7.
+  `serialize` / `deserialize` blob bound to world seed and site are tested; settlement saves (Phase 4B.7)
+  embed it.
 - **Validation** returns the most severe `PlacementError`. Hard: outside the map, wrong material, occupied,
   water, too steep (largest elevation difference to the 4 neighbours for floors, across the edge for walls;
   computed on demand from the elevation layer, no slope layer is stored). Clearable (least severe): a standing
@@ -155,7 +155,26 @@ Plan: [4BPlan.md](../4BPlan.md). Data lives in `olam_settlement` (no SDL); tools
   the site), `addWork(units)` (integer builder work up to `workRequired` → Completed), `debugCompleteOrder`.
   A fully completed order closes; `cancelOrder` removes unfinished structures and keeps completed ones.
   Unfinished orders can be edited (new plans join them; removing a planned part drops it from its order); a
-  planned door may replace only an unfinished wall (replacing finished work is renovation, 4B.6).
+  door may replace an unfinished wall directly (replacing finished work is renovation, below).
+- **Renovation** (4B.6): a plan over a completed wall, door or floor of another kind or material is a renovation:
+  an ordinary structure with `Structure::replaces` set, which goes through orders, costs and stages like any other
+  but holds no index entry (`m_replacements` maps the old id to it), so the old structure stays in use and rooms
+  stay sealed until the new one is completed and takes its place. A demolition (`Structure::demolition`, planned
+  by the Remove tool in blueprint mode) is a copy of the old structure that costs nothing, needs half its work and
+  removes it. Either way builders salvage `ConstructionCosts::salvagePercent` (50 %) of the old cost into the
+  order's on-site pool, which returns to a stockpile when the order closes. One renovation per structure; removing
+  a structure takes its renovation along, and Remove on a renovated structure calls the renovation off. Direct
+  (developer) building replaces finished work at once and salvages nothing, as it is free. Extensions are therefore
+  incremental: wall in the annex, renovate the old wall into a door, and every untouched part (and room identity)
+  stays.
+- **Templates** (4B.6, `Templates.h`): a `BuildingTemplate` is just the parts a player could place (floors, walls,
+  doors, furniture in template coordinates) plus `TemplateRoom` designations: Temporary shelter, Small timber house,
+  Communal dormitory, Storage shed, Basic workshop. `positionTemplate` turns it in quarter turns (corners, cells,
+  facings and door swings rotate together) and moves it; `placeTemplate` is all-or-nothing and calls the ordinary
+  `placeEdge` / `placeFloor` / `placeFurniture`, so a template equals manual placement (tested by hash). Parts over
+  an identical structure (a shared wall) are skipped; templates never renovate. Designations wait as room plans
+  (`planRoomFunction`) until every wall and door of the order stands, then name the room enclosing their tile if it
+  is unassigned; cancelling the order drops them.
 - **Rooms** (4B.3, `Rooms.h`): a room is the tiles connected without crossing a completed wall or door, at most
   `maxRoomTiles` (1024, 4096 m²); anything larger, or reaching the map border, is open ground. Planned and
   unfinished parts are openings; a completed door seals a room (it stays a passage for later pathfinding).
@@ -202,19 +221,31 @@ Plan: [4BPlan.md](../4BPlan.md). Data lives in `olam_settlement` (no SDL); tools
   kind and material, per furniture piece and material, per roof tile) passed to `ConstructionState`; direct
   developer building is free. Goods exist only in stockpiles: tile rectangles on open ground, owned by
   `ConstructionState` so reservations, deliveries and refunds stay consistent with orders in one place (they may
-  move to a settlement-level owner once population systems use them). A confirmed order reserves what its
+  move to a settlement-level owner once population systems use them). Gathered goods (test harvest, wood from
+  cleared sites) go to the nearest stockpile (`Stockpiles::nearest`) as a hauling stand-in. A confirmed order reserves what its
   parts awaiting materials still need (`allocateMaterials`, nearest stockpiles first); reserved goods are
   unavailable to other orders and to roofs. `debugDeliver` (hauling stand-in) takes the reservations out of
   storage into the order's `onSite` pool and makes each part whose cost is on site ReadyToBuild, in placement
   order; repeating it moves nothing. A removed part that was supplied returns its cost to the pool; cancelling,
   or an order closing with leftovers, returns the pool to the stockpile it came from and releases its
-  reservations. Removing a stockpile drops its goods and reservations. A founding stockpile (3 x 3, nearest
-  open ground to the map centre) holds `defaultFoundingGoods()`.
-- **Persistence**: blob version 4 (versions 1-3 still load). Per room it stores the id, building id, anchor
+  reservations. Removing a stockpile drops its goods and reservations.
+- **Founding camp** (4B.7, `FoundingCamp.h`): a new settlement starts with no camp; the player clicks its site
+  (or takes `suggestCampSite`, the nearest usable spot to the map centre). `establishCamp` clears the site and
+  makes a free 3 x 3 stockpile holding `FoundingConfig::goods` (`defaultFoundingGoods()`: wood 4000, stone 1500,
+  clay 800, thatch 1200, food 1000 kg: a shelter and one house or dormitory, roofs included) and a campfire (a
+  completed hearth outdoors). Settlers (12) are only a number until Phase 4C: `housingOf` compares them with the
+  working beds, and the HUD shows how many still sleep at the camp. The build menus wait until the camp exists.
+- **Persistence**: blob version 5 (versions 1-4 still load). Per room it stores the id, building id, anchor
   (first tile), roof settings, function and built roof tiles; tiles are not saved. Loading detects rooms from
   the structures again and maps the saved ids onto them, rejecting a blob whose rooms do not match. Structures
-  add furniture kind and facing, orders their goods on site and source, and stockpiles and reservations close
-  the blob (a reservation larger than its stock is rejected).
+  add furniture kind and facing, and (version 5) `replaces` and `demolition`: a renovation must follow a
+  completed structure in the same place. Orders store their goods on site and source; stockpiles, reservations
+  (one larger than its stock is rejected) and room plans close the blob.
+- **Settlement saves** (4B.7, `SettlementSave.h`): `saves/<seed>_<x>_<y>.olamsettlement` holds a header (world
+  seed, site, map size), the founding camp and the ResourceState and ConstructionState blobs; the map itself is
+  regenerated. Loading checks the header and both blobs before changing anything. Ctrl+S in the local map saves the
+  settlement and its world, Ctrl+L reloads it, and Enter on a world tile with a save restores it (Shift+Enter
+  founds afresh).
 - **Drawing**: structures are drawn per frame for the visible rectangle (`collectStructureQuads`, filled
   rectangles in tile units), so edits never rebuild the 3072² texture. Unfinished stages fade towards
   blueprint blue. The room overlay (roofed rooms in their translucent roof colour, or each room in its own
@@ -224,9 +255,10 @@ Plan: [4BPlan.md](../4BPlan.md). Data lives in `olam_settlement` (no SDL); tools
   plus one detail per kind (pillow, fire, altar top); stockpiles as a framed area with a heap per stored good;
   unbuilt roofs faintly in blueprint blue.
 - **HUD** (`SettlementHud.h`, SDL-free): a resource bar (free goods, beds, rooms, buildings; totals recomputed
-  only when the construction revision changes), a bottom bar (Structure, Furniture, Stockpile, Remove,
+  only when the construction revision changes), a bottom bar (Structure, Furniture, Templates, Stockpile, Remove,
   blueprint / instant, overlay), build menus with costs and room uses in tooltips, and panels for the selected
-  room (designation, status, roof), blueprint (cost, reserved, on site, missing, lifecycle steps) and stockpile.
+  room (designation, status, roof), blueprint (cost, reserved, on site, missing, renovations, lifecycle steps) and
+  stockpile; the top bar shows settlers housed and still at camp, and a banner asks for the camp site first.
   It only returns `HudCommand`s; the app carries them out exactly like the matching keys, and ignores map clicks
   the HUD takes. Text is the 8 x 8 debug font for now.
 

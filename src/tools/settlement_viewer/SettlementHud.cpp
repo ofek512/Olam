@@ -1,5 +1,7 @@
 #include "tools/settlement_viewer/SettlementHud.h"
 
+#include "settlement/FoundingCamp.h"
+
 #include <algorithm>
 #include <format>
 #include <string>
@@ -96,7 +98,23 @@ namespace olam
             }
         };
 
-        void topBar(UiContext &ui, const HudState &state)
+        // What a template's parts cost, and its roof if every tile is thatched.
+        std::string templateTooltip(const ConstructionState &construction, const BuildingTemplate &t, double tileMeters)
+        {
+            GoodAmounts parts;
+            for (const TemplatePart &part : t.parts)
+                parts += construction.cost(templateStructure(part));
+            const auto tiles = static_cast<std::uint32_t>(t.width * t.height);
+            const GoodAmounts roof = construction.costs().roof(roofMaterials().front()) * tiles;
+            std::string rooms;
+            for (const TemplateRoom &room : t.rooms)
+                rooms += (rooms.empty() ? "" : ", ") + std::string(toString(room.function));
+            return std::format("{}\n{}\n{} x {} tiles ({:.0f} x {:.0f} m): {}\nCost {}\nRoof {}\nA blueprint like any other: edit or extend it",
+                               t.name, t.description, t.width, t.height, t.width * tileMeters, t.height * tileMeters, rooms,
+                               describeGoods(parts), describeGoods(roof));
+        }
+
+        void topBar(UiContext &ui, const HudModel &model, const HudState &state)
         {
             const Vec2 view = ui.viewport();
             ui.panel({0.0f, 0.0f, view.x, kHudTopBar});
@@ -112,11 +130,46 @@ namespace olam
                 ui.text({x, y}, text);
                 x += UiContext::textWidth(text) + 18.0f;
             }
-            const std::string housing = std::format("Beds {} private, {} shared   Rooms {} ({} working)   Buildings {}", t.privateBeds,
-                                                    t.communalBeds, t.rooms, t.workingRooms, t.buildings);
-            const float right = view.x - kPad - UiContext::textWidth(housing);
-            if (right > x)
-                ui.text({right, y}, housing, UiContext::kDim);
+            const std::string beds = std::format("Beds {} private, {} shared", t.privateBeds, t.communalBeds);
+            const std::string rooms = std::format("Rooms {} ({} working)   Buildings {}", t.rooms, t.workingRooms, t.buildings);
+            // The longest text that fits; the settlers' housing goes last.
+            std::vector<std::string> candidates = {beds + "   " + rooms, beds};
+            UiColor color = UiContext::kDim;
+            if (model.settlers > 0)
+            {
+                const Housing h = housingOf(model.settlers, t.privateBeds + t.communalBeds);
+                const std::string settlers = std::format("Settlers {}: {} housed, {} at camp", model.settlers, h.housed, h.homeless);
+                candidates = {settlers + "   " + beds + "   " + rooms, settlers + "   " + beds, settlers};
+                color = h.homeless > 0 ? UiContext::kWarning : UiContext::kGood;
+            }
+            for (const std::string &text : candidates)
+            {
+                const float right = view.x - kPad - UiContext::textWidth(text);
+                if (right > x)
+                {
+                    ui.text({right, y}, text, color);
+                    break;
+                }
+            }
+        }
+
+        // Until the camp is placed, a banner asks where the settlers should stop.
+        void campBanner(UiContext &ui, const HudModel &model, std::vector<HudCommand> &out)
+        {
+            if (!model.campPending)
+                return;
+            const Vec2 view = ui.viewport();
+            const std::string first = std::format("Your {} settlers have arrived. Where do they make camp?", model.settlers);
+            const std::string second = "Click the map to place the supply stockpile and campfire.";
+            const float w = std::max(UiContext::textWidth(first), UiContext::textWidth(second)) + kPad * 2.0f;
+            const float h = kPad * 2.0f + line() * 2.0f + kButtonH + kGap;
+            const Rect r{(view.x - w) * 0.5f, kHudTopBar + 12.0f, w, h};
+            ui.panel(r);
+            ui.text({r.x + kPad, r.y + kPad}, first);
+            ui.text({r.x + kPad, r.y + kPad + line()}, second, UiContext::kDim);
+            if (ui.button({r.x + (w - 400.0f) * 0.5f, r.y + kPad + line() * 2.0f + kGap, 400.0f, kButtonH}, "Camp near the centre",
+                          false, true, "The nearest usable spot to the map centre [Enter]"))
+                out.push_back(command(HudAction::PlaceCampDefault));
         }
 
         void bottomBar(UiContext &ui, const HudModel &model, HudState &state, std::vector<HudCommand> &out)
@@ -125,7 +178,7 @@ namespace olam
             ui.panel({0.0f, view.y - kHudBottomBar, view.x, kHudBottomBar});
             const BuildTool tool = model.tool.tool();
             const bool structural = tool == BuildTool::Wall || tool == BuildTool::Door || tool == BuildTool::Floor;
-            Row row{kPad, view.y - kHudBottomBar + (kHudBottomBar - kButtonH) * 0.5f, 176.0f};
+            Row row{kPad, view.y - kHudBottomBar + (kHudBottomBar - kButtonH) * 0.5f, 160.0f};
             if (ui.button(row.next(), "Structure", model.buildMode && state.menu == HudMenu::Structure, true,
                           "Walls, doors and floors [B, then 1-3]"))
             {
@@ -142,6 +195,15 @@ namespace olam
                 c.furniture = model.tool.furniture();
                 out.push_back(c);
             }
+            if (ui.button(row.next(), "Templates", model.buildMode && state.menu == HudMenu::Templates, true,
+                          "Premade buildings: a shelter, house, dormitory, shed, workshop.\nPlaced as ordinary blueprints you can "
+                          "edit and extend."))
+            {
+                state.menu = state.menu == HudMenu::Templates && model.buildMode ? HudMenu::None : HudMenu::Templates;
+                HudCommand c = command(HudAction::SelectTemplate);
+                c.buildingTemplate = model.tool.buildingTemplate();
+                out.push_back(c);
+            }
             if (ui.button(row.next(), "Stockpile", model.buildMode && tool == BuildTool::Stockpile, true,
                           "Drag a rectangle to mark storage ground.\nGoods live in stockpiles; blueprints reserve them there."))
             {
@@ -150,7 +212,9 @@ namespace olam
                 c.tool = BuildTool::Stockpile;
                 out.push_back(c);
             }
-            if (ui.button(row.next(), "Remove", model.buildMode && tool == BuildTool::Remove, true, "Click or drag to remove [4]"))
+            if (ui.button(row.next(), "Remove", model.buildMode && tool == BuildTool::Remove, true,
+                          "Click or drag to remove [4].\nBlueprint mode: finished work gets a demolition blueprint\n(builders "
+                          "salvage half its cost); instant mode removes it at once."))
             {
                 state.menu = HudMenu::None;
                 HudCommand c = command(HudAction::SelectTool);
@@ -175,7 +239,9 @@ namespace olam
                     out.push_back(command(HudAction::LeaveBuildMode));
                 }
                 std::string hint;
-                if (tool == BuildTool::Furniture)
+                if (tool == BuildTool::Template)
+                    hint = std::format("{}  [R] turn  click to place", olam::buildingTemplate(model.tool.buildingTemplate()).name);
+                else if (tool == BuildTool::Furniture)
                     hint = std::format("{} ({}), facing {}  [R] turn", furnitureInfo(model.tool.furniture()).name,
                                        toString(model.tool.material()), toString(model.tool.facing()));
                 else if (const auto kind = model.tool.kind())
@@ -213,7 +279,7 @@ namespace olam
             if (state.menu == HudMenu::None || !model.buildMode)
                 return;
             const Vec2 view = ui.viewport();
-            const float rows = state.menu == HudMenu::Structure ? 2.0f : 3.0f;
+            const float rows = state.menu == HudMenu::Furniture ? 3.0f : 2.0f;
             const float h = rows * (kButtonH + kGap) + kPad * 2.0f - kGap;
             const float top = view.y - kHudBottomBar - h - 4.0f;
             const float w = std::min(view.x - kSidePanelW - kPad * 3.0f, 1000.0f);
@@ -235,6 +301,28 @@ namespace olam
                     }
                 }
                 materialRow(ui, model, {kPad * 2.0f, top + kPad + kButtonH + kGap, 272.0f}, out);
+                return;
+            }
+            if (state.menu == HudMenu::Templates)
+            {
+                // Short labels: the full name is in the tooltip.
+                constexpr std::string_view kLabels[kTemplateCount] = {"Shelter", "House", "Dormitory", "Shed", "Workshop"};
+                first.w = 176.0f;
+                for (const BuildingTemplate &t : templateCatalogue())
+                {
+                    const bool current = model.tool.tool() == BuildTool::Template && model.tool.buildingTemplate() == t.kind;
+                    if (ui.button(first.next(), kLabels[static_cast<std::size_t>(t.kind)], current, true,
+                                  templateTooltip(model.construction, t, model.tileMeters)))
+                    {
+                        HudCommand c = command(HudAction::SelectTemplate);
+                        c.buildingTemplate = t.kind;
+                        out.push_back(c);
+                    }
+                }
+                Row second{kPad * 2.0f, top + kPad + kButtonH + kGap, 272.0f};
+                if (ui.button(second.next(), std::format("Turn [R]: {}", model.tool.templateTurns() * 90), false, true,
+                              "Quarter turn clockwise"))
+                    out.push_back(command(HudAction::Rotate));
                 return;
             }
 
@@ -412,7 +500,18 @@ namespace olam
             const float x = r.x + kPad;
             float y = r.y + kPad;
             const ConstructionStage stage = construction.orderStage(model.order);
-            ui.text({x, y}, std::format("Blueprint #{}: {}, {} part(s)", model.order.value, toString(stage), order->components.size()));
+            std::size_t renovations = 0;
+            std::size_t demolitions = 0;
+            for (const StructureId id : order->components)
+            {
+                const Structure &s = *construction.structure(id);
+                demolitions += s.demolition ? 1 : 0;
+                renovations += s.replaces.isValid() && !s.demolition ? 1 : 0;
+            }
+            std::string title = std::format("Blueprint #{}: {}, {} part(s)", model.order.value, toString(stage), order->components.size());
+            if (renovations > 0 || demolitions > 0)
+                title += std::format(" ({} renovated, {} torn down)", renovations, demolitions);
+            ui.text({x, y}, title);
             y += line();
             ui.text({x, y}, "Cost      " + describeGoods(construction.orderCost(model.order)));
             y += line();
@@ -501,7 +600,12 @@ namespace olam
         std::vector<HudCommand> out;
         if (state.totals.revision != model.construction.revision())
             state.totals = computeTotals(model.construction);
-        topBar(ui, state);
+        topBar(ui, model, state);
+        if (model.campPending)
+        {
+            campBanner(ui, model, out);
+            return out;
+        }
         bottomBar(ui, model, state, out);
         buildMenu(ui, model, state, out);
         Stack stack{ui.viewport().y - kHudBottomBar};

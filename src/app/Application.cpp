@@ -1,11 +1,13 @@
 #include "app/Application.h"
 
+#include "core/files/FileSystem.h"
 #include "core/logging/Log.h"
 #include "render/debug_render/TextPanel.h"
 #include "render/renderer/Renderer.h"
 #include "render/ui/UiRenderer.h"
 #include "settlement/LocalMapGenerator.h"
 #include "settlement/SettlementMap.h"
+#include "settlement/SettlementSave.h"
 #include "settlement/SiteSelection.h"
 #include "tools/settlement_viewer/LocalTileInspector.h"
 #include "tools/settlement_viewer/SettlementDebugRenderer.h"
@@ -213,7 +215,7 @@ namespace olam
         m_statusSeconds = kStatusSeconds;
     }
 
-    void Application::foundSettlement()
+    void Application::foundSettlement(bool fresh)
     {
         std::optional<WorldCoord> site = m_pinnedTile;
         const Vec2 mouseWorld = m_camera.screenToWorld(m_input.mousePosition());
@@ -226,7 +228,7 @@ namespace olam
         }
 
         // The same site reopens the existing settlement.
-        if (m_settlement && m_settlement->site() == *site)
+        if (m_settlement && m_settlement->site() == *site && !fresh)
         {
             m_mode = Mode::Local;
             return;
@@ -249,12 +251,27 @@ namespace olam
         m_settlement = std::move(result.map);
         m_resourceState = ResourceState{};
         m_construction = ConstructionState{};
-        // The settlers arrive with a small supply stockpile near the centre of the map.
-        const StockpileResult founding =
-            createFoundingStockpile(*m_settlement, m_resourceState, m_construction,
-                                    {m_settlement->width() / 2, m_settlement->height() / 2}, defaultFoundingGoods());
-        if (!founding.id.isValid())
-            logging::warn(LogCategory::Core, "No room for the founding stockpile");
+        m_camp = FoundingCamp{};
+        m_camp.settlers = m_foundingConfig.settlers;
+        m_siteWarnings = siteWarnings(*m_world, *site, m_settlementConfig);
+        enterSettlement();
+        for (const std::string &warning : m_siteWarnings)
+            logging::warn(LogCategory::Core, "Site warning: {}", warning);
+
+        // A saved settlement of this site comes back as it was left (Shift+Enter starts over).
+        if (!fresh && files::exists(settlementPath()) && loadSettlement())
+            return;
+        // The settlers wait at the map centre until the player picks their camp site.
+        const LocalCoord center{m_settlement->width() / 2, m_settlement->height() / 2};
+        const LocalCoord suggested = suggestCampSite(*m_settlement, m_resourceState, m_construction, center).value_or(center);
+        m_localCamera.setPosition({static_cast<float>(suggested.x) + 0.5f, static_cast<float>(suggested.y) + 0.5f});
+        m_localCamera.setZoom(6.0f);
+        setStatus(std::format("Founded settlement at ({}, {}): {} x {} local map in {:.0f} ms. Choose the camp site.", site->x, site->y,
+                              m_settlement->width(), m_settlement->height(), ms));
+    }
+
+    void Application::enterSettlement()
+    {
         m_hud = HudState{};
         m_buildTool.cancelDrag();
         m_buildMode = false;
@@ -262,17 +279,87 @@ namespace olam
         m_extendOrder = false;
         m_gatheredKg = {};
         m_woodKg = 0.0f;
-        m_siteWarnings = siteWarnings(*m_world, *site, m_settlementConfig);
         m_localPinned.reset();
         m_settlementRenderer->setView(m_localView, m_localHillshade);
         m_settlementRenderer->invalidate();
         m_localCamera.setViewportSize(m_renderer->outputSize());
         m_localCamera.fitTo({0.0f, 0.0f, static_cast<float>(m_settlement->width()), static_cast<float>(m_settlement->height())});
         m_mode = Mode::Local;
-        setStatus(std::format("Founded settlement at ({}, {}): {} x {} local map in {:.0f} ms", site->x, site->y,
-                              m_settlement->width(), m_settlement->height(), ms));
-        for (const std::string &warning : m_siteWarnings)
-            logging::warn(LogCategory::Core, "Site warning: {}", warning);
+    }
+
+    bool Application::placeCamp(LocalCoord center)
+    {
+        const PlacementError error = checkCampSite(*m_settlement, m_resourceState, m_construction, center);
+        if (error != PlacementError::None && !isClearable(error))
+        {
+            setStatus(std::format("No camp here: {}", toString(error)));
+            return false;
+        }
+        const std::uint32_t settlers = m_camp.settlers;
+        m_camp = establishCamp(*m_settlement, m_resourceState, m_construction, center, m_foundingConfig);
+        if (!m_camp.established)
+        {
+            m_camp.settlers = settlers;
+            setStatus("No camp here");
+            return false;
+        }
+        setStatus(std::format("{} settlers made camp at ({}, {}) with {}. Build them shelter: B, or Templates below.", m_camp.settlers,
+                              center.x, center.y, describeGoods(m_foundingConfig.goods)));
+        return true;
+    }
+
+    std::filesystem::path Application::settlementPath() const
+    {
+        return settlementSavePath("saves", m_settlement->worldSeed(), m_settlement->site());
+    }
+
+    void Application::saveSettlement()
+    {
+        // A settlement is only reproducible with its world, so that is saved too.
+        saveCurrentWorld();
+        const std::filesystem::path path = settlementPath();
+        const std::vector<std::uint8_t> bytes = serializeSettlement(*m_settlement, m_resourceState, m_construction, m_camp);
+        if (!files::writeBinaryFile(path, bytes))
+        {
+            setStatus(std::format("Could not write '{}'", path.string()));
+            return;
+        }
+        setStatus(std::format("Saved settlement to '{}' ({} structures, {} KB); Ctrl+L reloads it", path.string(),
+                              m_construction.structureCount(), (bytes.size() + 1023) / 1024));
+    }
+
+    bool Application::loadSettlement()
+    {
+        const std::filesystem::path path = settlementPath();
+        const auto bytes = files::readBinaryFile(path);
+        if (!bytes)
+        {
+            setStatus(std::format("No saved settlement at '{}' (Ctrl+S saves)", path.string()));
+            return false;
+        }
+        if (auto error = deserializeSettlement(*m_settlement, *bytes, m_resourceState, m_construction, m_camp))
+        {
+            setStatus(std::format("Cannot load '{}': {}", path.string(), *error));
+            return false;
+        }
+        m_selectedOrder = {};
+        m_extendOrder = false;
+        m_buildTool.cancelDrag();
+        m_localPinned.reset();
+        if (m_camp.established)
+            m_localCamera.setPosition({static_cast<float>(m_camp.center.x) + 0.5f, static_cast<float>(m_camp.center.y) + 0.5f});
+        m_localCamera.setZoom(6.0f);
+        setStatus(std::format("Loaded settlement '{}': {} structures, {} rooms", path.string(), m_construction.structureCount(),
+                              m_construction.rooms().roomCount()));
+        return true;
+    }
+
+    StockpileId Application::storeGathered(LocalCoord tile, const GoodAmounts &goods)
+    {
+        const StockpileId nearest = m_construction.stockpiles().nearest(tile);
+        if (goods.empty() || !m_construction.debugAddGoods(nearest, goods))
+            return {};
+        return nearest;
     }
 
     void Application::processInput()
@@ -329,13 +416,32 @@ namespace olam
                              m_roomOverlay,
                              m_buildMode ? m_selectedOrder : OrderId{},
                              selectedRoom(),
-                             selectedStockpile()};
+                             selectedStockpile(),
+                             m_camp.settlers,
+                             !m_camp.established};
         const std::vector<HudCommand> commands = buildSettlementHud(m_ui, model, m_hud);
         m_ui.end();
         applyHud(commands);
         const bool mapClick = m_input.wasPressed(MouseButton::Left) && !m_ui.wantsMouse();
 
         const bool shift = m_input.isDown(Key::LeftShift) || m_input.isDown(Key::RightShift);
+        const bool ctrl = m_input.isDown(Key::LeftCtrl) || m_input.isDown(Key::RightCtrl);
+        if (ctrl && m_input.wasPressed(Key::S))
+            saveSettlement();
+        if (ctrl && m_input.wasPressed(Key::L))
+            loadSettlement();
+
+        // Founding: the settlers wait for the player to choose the camp site before anything is built.
+        if (!m_camp.established)
+        {
+            const Vec2 mouseMap = localMouse();
+            if (mapClick && contains(*m_settlement, mouseMap))
+                placeCamp({static_cast<std::int32_t>(std::floor(mouseMap.x)), static_cast<std::int32_t>(std::floor(mouseMap.y))});
+            else if (m_input.wasPressed(Key::Enter))
+                applyHud({HudCommand{HudAction::PlaceCampDefault}});
+            if (m_input.wasPressed(Key::B))
+                setStatus("Choose the camp site first: click the map, or Enter for the centre");
+        }
         if (m_input.wasPressed(Key::Tab))
         {
             const int count = static_cast<int>(LocalView::Count);
@@ -355,14 +461,18 @@ namespace olam
             m_settlementRenderer->setView(m_localView, m_localHillshade);
         }
 
-        if (m_input.wasPressed(Key::B))
+        if (m_input.wasPressed(Key::B) && m_camp.established)
         {
             m_buildMode = !m_buildMode;
             m_buildTool.cancelDrag();
             if (!m_buildMode)
                 m_hud.menu = HudMenu::None;
         }
-        if (m_buildMode)
+        if (!m_camp.established)
+        {
+            m_buildMode = false;
+        }
+        else if (m_buildMode)
         {
             processBuildInput(mapClick);
         }
@@ -404,7 +514,7 @@ namespace olam
             m_buildTool.cycleMaterial(1);
         if (m_input.wasPressed(Key::R))
         {
-            if (m_buildTool.tool() == BuildTool::Furniture)
+            if (m_buildTool.tool() == BuildTool::Furniture || m_buildTool.tool() == BuildTool::Template)
                 m_buildTool.rotate();
             else
                 m_buildTool.flipDoor();
@@ -435,15 +545,24 @@ namespace olam
         const BuildTool tool = m_buildTool.tool();
         PlacementOptions options = buildOptions();
         // Plans join the selected order while it is being drawn or edited, else start a new one.
-        if (options.stage == ConstructionStage::Planned && tool != BuildTool::Remove && tool != BuildTool::Stockpile)
+        // Demolitions planned with Remove are blueprints too.
+        if (options.stage == ConstructionStage::Planned && tool != BuildTool::Stockpile)
             options.order = m_extendOrder && m_construction.order(m_selectedOrder) ? m_selectedOrder : m_construction.createOrder();
         const ToolResult result = m_buildTool.commit(*m_settlement, m_resourceState, m_construction, mouse, options);
         m_woodKg += result.woodKg;
+        storeGathered(nearestCorner(mouse), {{Good::Wood, static_cast<std::uint32_t>(std::lround(result.woodKg))}});
         if (options.order.isValid())
         {
-            if (m_construction.order(options.order)->components.empty())
+            // Removing an order's last part closes it.
+            const ConstructionOrder *order = m_construction.order(options.order);
+            if (!order || order->components.empty())
             {
                 m_construction.cancelOrder(options.order);
+                if (!order && m_selectedOrder == options.order)
+                {
+                    m_selectedOrder = {};
+                    m_extendOrder = false;
+                }
             }
             else
             {
@@ -453,7 +572,22 @@ namespace olam
         }
         if (tool == BuildTool::Remove)
         {
-            setStatus(std::format("Removed {} structure(s)", result.removed));
+            std::string status = std::format("Removed {} structure(s)", result.removed);
+            if (result.demolitions > 0)
+                status += std::format(", planned {} demolition(s) in order #{} (builders salvage half the cost)", result.demolitions,
+                                      options.order.value);
+            setStatus(std::move(status));
+            return;
+        }
+        if (tool == BuildTool::Template)
+        {
+            const std::string_view name = buildingTemplate(m_buildTool.buildingTemplate()).name;
+            if (result.skipped > 0)
+                setStatus(std::format("Cannot place a {} here: {}", name, toString(result.skipReason)));
+            else if (options.order.isValid())
+                setStatus(std::format("Planned a {} as order #{}: Enter confirms, then V delivers and C builds", name, options.order.value));
+            else
+                setStatus(std::format("Built a {} (developer)", name));
             return;
         }
         if (tool == BuildTool::Stockpile)
@@ -527,6 +661,10 @@ namespace olam
                 parts.push_back(*m_construction.structure(component));
             const float wood = m_construction.debugCompleteOrder(*m_settlement, m_resourceState, id).value_or(0.0f);
             m_woodKg += wood;
+            // Wood from clearing the site goes to the stockpiles.
+            if (!parts.empty())
+                storeGathered(parts.front().kind == StructureKind::Furniture ? cellTile(parts.front().tile) : parts.front().tile,
+                              {{Good::Wood, static_cast<std::uint32_t>(std::lround(wood))}});
             const int roofs = roofRoomsAround(parts);
             std::string status = std::format("Order #{} built (debug)", id.value);
             if (const ConstructionOrder *left = m_construction.order(id))
@@ -668,6 +806,17 @@ namespace olam
                 if (m_construction.removeStockpile(selectedStockpile()))
                     setStatus("Stockpile removed (its goods are lost)");
                 break;
+            case HudAction::SelectTemplate:
+                m_buildMode = true;
+                m_buildTool.selectTemplate(c.buildingTemplate);
+                break;
+            case HudAction::PlaceCampDefault:
+            {
+                const LocalCoord center{m_settlement->width() / 2, m_settlement->height() / 2};
+                if (const auto site = suggestCampSite(*m_settlement, m_resourceState, m_construction, center); site && placeCamp(*site))
+                    m_localCamera.setPosition({static_cast<float>(site->x) + 0.5f, static_cast<float>(site->y) + 0.5f});
+                break;
+            }
             }
         }
     }
@@ -738,8 +887,12 @@ namespace olam
             const ForageKind kind = m_settlement->forage().kind[*f];
             const float taken = m_resourceState.harvestForage(*m_settlement, *f, all ? 1.0e9f : 1.0f);
             m_gatheredKg[static_cast<std::size_t>(kind)] += taken;
-            setStatus(std::format("Gathered {:.1f} kg {} at ({}, {}), {:.1f} kg left", taken, toString(kind), tile->x, tile->y,
-                                  m_resourceState.forageRemaining(*m_settlement, *f)));
+            // Deadwood is fuel, reeds thatch, the rest food; whole kilograms reach the stockpile.
+            const Good good = kind == ForageKind::Deadwood ? Good::Wood : kind == ForageKind::Reeds ? Good::Thatch : Good::Food;
+            const StockpileId stored = storeGathered(*tile, {{good, static_cast<std::uint32_t>(std::lround(taken))}});
+            setStatus(std::format("Gathered {:.1f} kg {} at ({}, {}), {:.1f} kg left{}", taken, toString(kind), tile->x, tile->y,
+                                  m_resourceState.forageRemaining(*m_settlement, *f),
+                                  stored.isValid() ? std::format(", stored as {} in stockpile #{}", toString(good), stored.value) : ""));
             return;
         }
         if (const TreeId tree = m_settlement->terrain().treeId[m_settlement->index(*tile)];
@@ -747,8 +900,9 @@ namespace olam
         {
             const float wood = m_resourceState.fellTree(*m_settlement, tree);
             m_woodKg += wood;
-            setStatus(std::format("Felled a {} at ({}, {}): {:.0f} kg wood", toString(m_settlement->trees().kind[tree.index()]),
-                                  tile->x, tile->y, wood));
+            const StockpileId stored = storeGathered(*tile, {{Good::Wood, static_cast<std::uint32_t>(std::lround(wood))}});
+            setStatus(std::format("Felled a {} at ({}, {}): {:.0f} kg wood{}", toString(m_settlement->trees().kind[tree.index()]),
+                                  tile->x, tile->y, wood, stored.isValid() ? std::format(" to stockpile #{}", stored.value) : ""));
             return;
         }
         setStatus(std::format("Nothing to gather at ({}, {})", tile->x, tile->y));
@@ -758,7 +912,7 @@ namespace olam
     {
         if (m_input.wasPressed(Key::Enter))
         {
-            foundSettlement();
+            foundSettlement(m_input.isDown(Key::LeftShift) || m_input.isDown(Key::RightShift));
             return;
         }
         if (m_input.wasPressed(Key::M))
@@ -874,6 +1028,13 @@ namespace olam
             m_settlementRenderer->draw(*m_renderer, m_localCamera, *m_settlement, &m_resourceState);
             m_settlementRenderer->drawStructures(*m_renderer, m_localCamera, m_construction, m_roomOverlay);
             const Vec2 mouseMap = localMouse();
+            if (!m_camp.established && contains(*m_settlement, mouseMap))
+            {
+                const LocalCoord center{static_cast<std::int32_t>(std::floor(mouseMap.x)), static_cast<std::int32_t>(std::floor(mouseMap.y))};
+                std::vector<StructureQuad> quads;
+                collectCampPreviewQuads(center, checkCampSite(*m_settlement, m_resourceState, m_construction, center), quads);
+                SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, quads);
+            }
             if (m_buildMode)
             {
                 std::vector<StructureQuad> quads;
@@ -952,7 +1113,8 @@ namespace olam
             "WASD/Arrows move  Shift fast  Wheel zoom  MMB drag",
             "R regenerate  N new seed  Tab/F1-F12 views  H shade",
             "LMB pin tile  I stats  Space pause  . step",
-            "Enter found settlement (pinned/hovered tile)  M open it",
+            "Enter found / reopen settlement (pinned/hovered tile)",
+            "Shift+Enter found it afresh (ignores its save)  M open it",
             "Ctrl+S save  Ctrl+L load  ` overlay  Esc quit",
         };
         std::vector<std::string> panel = lines;
@@ -1022,6 +1184,7 @@ namespace olam
                                       "G gather 1 kg / fell tree  Shift+G gather all  Y one year",
                                       "T roof mode  Shift+T roof material  O roofs / rooms overlay",
                                       "HUD: build menu below, LMB a room or stockpile for its panel",
+                                      "Ctrl+S save settlement (and world)  Ctrl+L reload it",
                                       "B build mode  M world map  ` overlay  Esc quit",
                                   });
         if (m_buildMode)
@@ -1034,6 +1197,7 @@ namespace olam
                                                       toString(m_buildTool.tool()),
                                                       kind ? std::format(" ({})", toString(m_buildTool.material())) : "", flipped),
                                           "1 wall  2 door  3 floor  4 remove  Q/E material  R flip door / turn",
+                                          "Plans over finished work renovate it; Remove plans demolition",
                                           "LMB drag  RMB cancel  I instant (Shift clears trees)  Esc leave",
                                           "Ctrl+LMB select order  Enter confirm  V deliver  C complete  X cancel",
                                       });

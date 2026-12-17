@@ -58,4 +58,8 @@ namespace olam
     // Translucent white quads over the structures of one construction order (the selected blueprint).
     void collectOrderQuads(const ConstructionState &construction, OrderId order, float zoom, std::vector<StructureQuad> &out);
 
+    // Preview of a founding camp around `center` (Phase 4B.7): its stockpile and campfire, green where it can be made,
+    // yellow over obstructions it clears, red where it cannot.
+    void collectCampPreviewQuads(LocalCoord center, PlacementError error, std::vector<StructureQuad> &out);
+
 } // namespace olam

@@ -7,6 +7,7 @@
 #include "platform/sdl/SdlPlatform.h"
 #include "render/camera/Camera2D.h"
 #include "settlement/ConstructionState.h"
+#include "settlement/FoundingCamp.h"
 #include "settlement/LocalTypes.h"
 #include "settlement/ResourceState.h"
 #include "settlement/SettlementConfig.h"
@@ -84,8 +85,19 @@ namespace olam
         void onWorldChanged();
         void selectView(WorldView view);
         void selectLocalView(LocalView view);
-        // Founds (or reopens) the settlement on the pinned, else hovered, world tile.
-        void foundSettlement();
+        // Founds (or reopens) the settlement on the pinned, else hovered, world tile. A saved settlement of that site
+        // is restored unless `fresh`.
+        void foundSettlement(bool fresh);
+        // Phase 4B.7: the founding camp around a local tile; false (with a status) if it cannot go there.
+        bool placeCamp(LocalCoord center);
+        // Saves the active settlement (and the world it belongs to), or reloads its save.
+        void saveSettlement();
+        bool loadSettlement();
+        std::filesystem::path settlementPath() const;
+        // Developer stand-in for hauling: gathered goods go to the stockpile nearest `tile` (if any); returns its id.
+        StockpileId storeGathered(LocalCoord tile, const GoodAmounts &goods);
+        // Resets the per-settlement viewer state after a settlement was founded or loaded.
+        void enterSettlement();
         // Developer test harvest on the pinned, else hovered, local tile: gather forage (all with `all`) or fell a tree.
         void testHarvest(bool all);
         // Roof of the room on the pinned, else hovered, local tile: cycles its mode, or its material with `material`.
@@ -146,6 +158,9 @@ namespace olam
         float m_woodKg = 0.0f;
         // Structures of the active settlement and the developer construction tools.
         ConstructionState m_construction;
+        // The founding camp; until it is placed the player chooses its site.
+        FoundingConfig m_foundingConfig;
+        FoundingCamp m_camp;
         ConstructionTool m_buildTool;
         bool m_buildMode = false;
         bool m_instantBuild = false;

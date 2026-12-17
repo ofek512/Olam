@@ -1,5 +1,7 @@
 #include "tools/settlement_viewer/ConstructionViews.h"
 
+#include "settlement/FoundingCamp.h"
+
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -38,6 +40,8 @@ namespace olam
 
         constexpr Rgba kBlueprint{90, 150, 255, 255};
         constexpr Rgba kStockpile{230, 200, 90, 255};
+        // Structures planned to come down, drawn over them.
+        constexpr Rgba kDemolition{235, 60, 50, 150};
 
         // Blueprint mix and opacity per stage, Planned to Completed.
         constexpr float kStageMix[static_cast<std::size_t>(ConstructionStage::Count)] = {0.75f, 0.55f, 0.4f, 0.2f, 0.0f};
@@ -301,7 +305,8 @@ namespace olam
             const Structure &s = *construction.structure(id);
             if (s.kind != StructureKind::Floor)
                 drawOverlays();
-            const Rgba color = structureColor(s.kind, s.material, s.stage);
+            // A renovation is listed right after the structure it replaces, so its blueprint lies on top.
+            const Rgba color = s.demolition ? kDemolition : structureColor(s.kind, s.material, s.stage);
             if (s.kind == StructureKind::Furniture)
                 furnitureQuads(s.furniture, s.tile, s.facing, color, s.stage != ConstructionStage::Completed, out);
             else
@@ -327,7 +332,7 @@ namespace olam
                 color = {240, 210, 60, 160};
             if (item.stockpile)
                 color[3] = 90;
-            itemQuads(item, tool.doorFlipped(), color, thickness, out);
+            itemQuads(item, item.flipped, color, thickness, out);
         }
     }
 
@@ -348,6 +353,16 @@ namespace olam
             else
                 itemQuads({s.kind, s.edge()}, s.flipped, color, thickness, out);
         }
+    }
+
+    void collectCampPreviewQuads(LocalCoord center, PlacementError error, std::vector<StructureQuad> &out)
+    {
+        out.clear();
+        Rgba color{80, 220, 90, 110};
+        if (error != PlacementError::None)
+            color = isClearable(error) ? Rgba{240, 210, 60, 120} : Rgba{235, 60, 50, 120};
+        out.push_back({{static_cast<float>(center.x - 1), static_cast<float>(center.y - 1), 3.0f, 3.0f}, color});
+        furnitureQuads(FurnitureKind::CookingHearth, campfireCell(center), Facing::North, withAlpha(color, 200), true, out);
     }
 
 } // namespace olam

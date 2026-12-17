@@ -21,6 +21,8 @@ namespace olam
         None,
         Structure,
         Furniture,
+        // Phase 4B.6: premade buildings.
+        Templates,
         Count,
     };
 
@@ -48,6 +50,9 @@ namespace olam
         // On the selected stockpile (developer).
         AddGoods,
         RemoveStockpile,
+        // Phase 4B.6/4B.7: the template tool with `buildingTemplate`, and the founding camp on the suggested site.
+        SelectTemplate,
+        PlaceCampDefault,
     };
 
     struct HudCommand
@@ -58,6 +63,7 @@ namespace olam
         StructureMaterial material = StructureMaterial::Timber;
         RoomFunction function = RoomFunction::Unassigned;
         RoofMode roofMode = RoofMode::Auto;
+        TemplateKind buildingTemplate = TemplateKind::TemporaryShelter;
     };
 
     // Settlement totals for the resource bar, recomputed only when the construction state changes.
@@ -94,6 +100,10 @@ namespace olam
         OrderId order;
         RoomId room;
         StockpileId stockpile;
+        // Founding camp (Phase 4B.7): settlers to house, and whether the player still has to choose the camp site
+        // (the build menus wait until then).
+        std::uint32_t settlers = 0;
+        bool campPending = false;
     };
 
     // Screen space the bars take, so other panels can keep clear.

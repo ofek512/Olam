@@ -59,7 +59,7 @@ Short status checklist. Full vision and rationale: [agent.MD](../agent.MD).
   - [x] 4A.5F Resource inspection and test harvesting (`ResourceState`, G / Shift+G / Y, Vegetation / Forage /
         Minerals views; river courses reworked)
   - [ ] 4A.5G Testing, performance and balancing
-- [ ] 4B First buildings (plan: [4BPlan.md](../4BPlan.md))
+- [x] 4B First buildings (plan: [4BPlan.md](../4BPlan.md))
   - [x] 4B.1 Construction grid and structural placement (edge walls, doors, floors; `ConstructionState`,
         `ConstructionTool`; B build mode, 1-4 tools, Q/E material, R flip door, Shift clears obstructions)
   - [x] 4B.2 Blueprints and construction orders (`ConstructionOrder`, derived order stage, debug deliver /
@@ -73,6 +73,12 @@ Short status checklist. Full vision and rationale: [agent.MD](../agent.MD).
         reservations, debug delivery, refunds, paid roofs, founding stockpile)
   - [x] First game HUD (`UiContext` immediate-mode UI; settlement HUD: resource bar, build menus, room /
         blueprint / stockpile panels)
+  - [x] 4B.6 Templates, extension and renovation (`Templates`: shelter, house, dormitory, shed, workshop as plain
+        blueprints with room plans, R turns; renovations and demolition blueprints via `Structure::replaces`,
+        50 % salvage; shared walls reused)
+  - [x] 4B.7 Founding camp and first construction experience (`FoundingCamp`: player-chosen camp site, supply
+        stockpile and campfire, 12 settlers housed / at camp; gathered goods go to stockpiles; `SettlementSave`:
+        Ctrl+S / Ctrl+L, Enter restores, Shift+Enter founds afresh)
 - [ ] 4C First population
 - [ ] 4D First economy
 - [ ] 4E Immigration and growth

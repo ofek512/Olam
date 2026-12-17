@@ -203,3 +203,35 @@ OLAM_TEST(hud_panels_show_rooms_blueprints_and_stockpiles)
     commands = click(model, state, "+500 kg each");
     OLAM_CHECK(commands.size() == 1 && commands.front().action == HudAction::AddGoods);
 }
+
+OLAM_TEST(hud_offers_templates_and_waits_for_the_camp)
+{
+    const ConstructionState construction;
+    ConstructionTool tool;
+    HudState state;
+    HudModel model{construction, tool};
+
+    // Until the camp is placed, only the top bar and the camp banner show.
+    model.settlers = 12;
+    model.campPending = true;
+    auto commands = click(model, state, "Camp near the centre");
+    OLAM_CHECK(commands.size() == 1 && commands.front().action == HudAction::PlaceCampDefault);
+    {
+        UiContext ui;
+        Input idle = frame({0.0f, 450.0f}, false);
+        ui.begin(idle, kViewport);
+        buildSettlementHud(ui, model, state);
+        ui.end();
+        OLAM_CHECK(!find(ui, "Structure").has_value() && drew(ui, "Settlers 12: 0 housed, 12 at camp"));
+    }
+
+    // Then the Templates menu lists the premade buildings.
+    model.campPending = false;
+    commands = click(model, state, "Templates");
+    OLAM_CHECK(commands.size() == 1 && commands.front().action == HudAction::SelectTemplate && state.menu == HudMenu::Templates);
+    model.buildMode = true;
+    tool.selectTemplate(TemplateKind::TemporaryShelter);
+    commands = click(model, state, "House");
+    OLAM_CHECK(commands.size() == 1 && commands.front().action == HudAction::SelectTemplate &&
+               commands.front().buildingTemplate == TemplateKind::SmallHouse);
+}

@@ -59,6 +59,10 @@ ctest --test-dir build -C Debug --output-on-failure
 # Rooms: T roof mode of the room under the mouse (auto/always/never), Shift+T roof material, O roofs/rooms overlay
 # HUD (mouse): bottom bar opens Structure / Furniture / Stockpile / Remove; LMB a room or stockpile for its panel
 # Furniture tool: R turns it; Enter confirms a blueprint and reserves stockpile goods, V delivers, C builds
+# Founding: click the local map to place the camp (Enter: near the centre); Shift+Enter on the world map founds afresh
+# Templates (bottom bar): click to place a premade building blueprint, R turns it
+# Renovation: plan over finished work (stone over timber, door into a wall); Remove in blueprint mode plans demolition
+# Local map Ctrl+S saves the settlement (and world) to saves\<seed>_<x>_<y>.olamsettlement, Ctrl+L reloads it
 .\build\Release\olam_generate.exe --seed 12345 --size 2048x2048 --local river --png build\local.png
 # --local <x,y | river|coast|lake|forest|plain|mountain|dry>, --local-crop <x>,<y> for a full-res 768^2 crop
 ```
