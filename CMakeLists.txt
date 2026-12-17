@@ -143,6 +143,9 @@ add_library(olam_settlement STATIC
     src/settlement/Templates.cpp
     src/settlement/FoundingCamp.cpp
     src/settlement/SettlementSave.cpp
+    src/settlement/Pathfinding.cpp
+    src/settlement/Population.cpp
+    src/settlement/SettlementSimulation.cpp
 )
 target_link_libraries(olam_settlement
     PUBLIC olam_world

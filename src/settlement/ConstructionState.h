@@ -25,6 +25,8 @@ namespace olam
     using StructureId = StrongId<StructureTag>;
     struct ConstructionOrderTag;
     using OrderId = StrongId<ConstructionOrderTag>;
+    struct FieldTag;
+    using FieldId = StrongId<FieldTag>;
 
     // One placed wall, door, floor or piece of furniture.
     struct Structure
@@ -81,6 +83,8 @@ namespace olam
         Tree,
         // A shrub, bush, fallen log or rock is in the way.
         Obstacle,
+        // Phase 4D: ground too poor for a field.
+        Infertile,
         Count,
     };
 
@@ -140,6 +144,30 @@ namespace olam
         PlacementError error = PlacementError::None;
         float woodKg = 0.0f;
     };
+
+    // A farm field (Phase 4D): a tile rectangle of fertile open ground. Its crop is the simulation's business.
+    struct Field
+    {
+        // Inclusive corners.
+        LocalCoord min;
+        LocalCoord max;
+        // Mean fertility of its tiles (0..255) when it was laid out.
+        std::uint8_t fertility = 0;
+
+        std::uint32_t tiles() const { return static_cast<std::uint32_t>((max.x - min.x + 1) * (max.y - min.y + 1)); }
+        bool contains(LocalCoord tile) const { return tile.x >= min.x && tile.x <= max.x && tile.y >= min.y && tile.y <= max.y; }
+        LocalCoord center() const { return {(min.x + max.x) / 2, (min.y + max.y) / 2}; }
+    };
+
+    struct FieldResult
+    {
+        FieldId id;
+        PlacementError error = PlacementError::None;
+        float woodKg = 0.0f;
+    };
+
+    // Least mean fertility (0..255) of a field.
+    constexpr std::uint8_t kMinFieldFertility = 40;
 
     // Everything built or planned on a settlement map: a sparse overlay like ResourceState (the generated map
     // stays immutable). Structures are kept by id with ordered edge, tile and furniture indices, so memory follows
@@ -234,10 +262,22 @@ namespace olam
         // Reserves what the structures awaiting materials still need in the nearest stockpiles (and releases
         // reservations beyond that); returns what could not be reserved.
         GoodAmounts allocateMaterials(OrderId id);
-        // Developer stand-in for hauling (Phase 4C): allocates, moves the order's reservations from their
-        // stockpiles to the site, and makes every structure whose cost is on site ReadyToBuild, in placement
-        // order.
+        // Developer stand-in for hauling: allocates, moves the order's reservations from their stockpiles to the
+        // site, and makes every structure whose cost is on site ReadyToBuild, in placement order.
         bool debugDeliver(OrderId id);
+        // Hauling by workers (Phase 4C). Takes up to `max` of the order's reservation out of one stockpile (the
+        // goods then travel with the hauler); returns what was taken.
+        GoodAmounts pickUp(OrderId id, StockpileId stockpile, const GoodAmounts &max);
+        // Goods arriving at the order's site join its on-site pool, and parts they pay for become ReadyToBuild;
+        // false (nothing changes) if the order no longer exists.
+        bool dropOff(OrderId id, const GoodAmounts &goods);
+        // Makes every part awaiting materials whose cost is on site ReadyToBuild (parts that cost nothing at once);
+        // returns whether any did.
+        bool assignDelivered(OrderId id);
+        // Where workers bring an order's materials: its first structure's tile.
+        LocalCoord orderSite(OrderId id) const;
+        // Open orders, ascending.
+        std::vector<OrderId> orderIds() const;
         // ReadyToBuild -> UnderConstruction: clears the site; returns the wood of felled trees (kg), or nullopt
         // if the structure is not ready.
         std::optional<float> beginConstruction(const SettlementMap &map, ResourceState &resources, StructureId id);
@@ -267,8 +307,22 @@ namespace olam
                                         bool clearObstructions = false);
         // Developer removal: its goods are lost and orders lose their reservations there.
         bool removeStockpile(StockpileId id);
+        // Farm fields (Phase 4D): rectangles of open, fertile ground, like stockpiles (inclusive corners).
+        PlacementError checkField(const SettlementMap &map, const ResourceState &resources, LocalCoord a, LocalCoord b) const;
+        // With `clearObstructions`, trees and shrubs are cleared.
+        FieldResult createField(const SettlementMap &map, ResourceState &resources, LocalCoord a, LocalCoord b, bool clearObstructions = false);
+        bool removeField(FieldId id);
+        const Field *field(FieldId id) const;
+        FieldId fieldAt(LocalCoord tile) const;
+        // Ascending.
+        std::vector<FieldId> fieldIds() const;
+
         // Developer stand-in for gathering and the founding supplies.
-        bool debugAddGoods(StockpileId id, const GoodAmounts &goods);
+        bool debugAddGoods(StockpileId id, const GoodAmounts &goods) { return storeGoods(id, goods); }
+        // Goods brought to a stockpile (gatherers, haulers); false for an unknown stockpile or nothing.
+        bool storeGoods(StockpileId id, const GoodAmounts &goods);
+        // Takes up to `max` of the unreserved goods out of a stockpile (meals); returns what was taken.
+        GoodAmounts withdraw(StockpileId id, const GoodAmounts &max);
 
         // Rooms and buildings enclosed by the completed walls and doors.
         const RoomIndex &rooms() const { return m_rooms; }
@@ -301,7 +355,7 @@ namespace olam
         // Tiles a structure stands on (for clearing the site).
         std::vector<LocalCoord> siteTiles(const Structure &structure) const;
         // Where an order's materials go: its first structure.
-        LocalCoord orderSite(const ConstructionOrder &order) const;
+        LocalCoord siteOf(const ConstructionOrder &order) const;
         StructureId add(const Structure &structure);
         // Index entries of a structure that holds its place (not a pending renovation).
         void index(StructureId id, const Structure &structure);
@@ -348,6 +402,8 @@ namespace olam
             RoomFunction function = RoomFunction::Unassigned;
         };
         std::vector<RoomPlan> m_roomPlans;
+        std::map<std::uint32_t, Field> m_fields;
+        std::uint32_t m_nextFieldId = 1;
         RoomIndex m_rooms;
         Stockpiles m_stockpiles;
         std::uint32_t m_nextId = 1;

@@ -19,8 +19,9 @@ namespace olam
 
         constexpr std::uint32_t kMagic = 0x53434C4F; // "OLCS"
         // Version 1 (Phase 4B.1) had no construction orders, 2 (4B.2) no rooms, 3 (4B.3) no furniture, room
-        // functions, materials or stockpiles, 4 (4B.5) no renovations or planned room functions; all still load.
-        constexpr std::uint32_t kVersion = 5;
+        // functions, materials or stockpiles, 4 (4B.5) no renovations or planned room functions, 5 (4B.6) no fields;
+        // all still load.
+        constexpr std::uint32_t kVersion = 6;
         // Index keys hold coordinates in 15 (edge y) and 16 bits.
         constexpr std::int32_t kMaxKeyCoord = 32766;
         // Largest stockpile side (tiles).
@@ -130,6 +131,8 @@ namespace olam
             return "tree in the way";
         case PlacementError::Obstacle:
             return "obstacle in the way";
+        case PlacementError::Infertile:
+            return "ground too poor";
         case PlacementError::Count:
             break;
         }
@@ -216,7 +219,7 @@ namespace olam
             return PlacementError::InvalidMaterial;
         if (!map.isValid(tile))
             return PlacementError::OutOfBounds;
-        if (!replaceable(floorAt(tile), StructureKind::Floor, material))
+        if (!replaceable(floorAt(tile), StructureKind::Floor, material) || fieldAt(tile).isValid())
             return PlacementError::Occupied;
         return tileError(map, resources, tile, true);
     }
@@ -238,7 +241,7 @@ namespace olam
             for (int x = t0.x; x <= t1.x; ++x)
             {
                 const LocalCoord tile{x, y};
-                if (m_stockpiles.stockpileAt(tile).isValid())
+                if (m_stockpiles.stockpileAt(tile).isValid() || fieldAt(tile).isValid())
                     return PlacementError::Occupied;
                 for (const StructureId other : furnitureOnTile(tile))
                 {
@@ -291,7 +294,7 @@ namespace olam
         }
     }
 
-    LocalCoord ConstructionState::orderSite(const ConstructionOrder &order) const
+    LocalCoord ConstructionState::siteOf(const ConstructionOrder &order) const
     {
         if (order.components.empty())
             return {};
@@ -529,7 +532,7 @@ namespace olam
             // Still open: give back reservations it no longer needs (a supplied part was removed).
             const GoodAmounts excess = m_stockpiles.reservedFor(id) - orderNeed(it->second);
             if (!excess.empty())
-                m_stockpiles.release(id, excess, orderSite(it->second));
+                m_stockpiles.release(id, excess, siteOf(it->second));
             return;
         }
         // An emptied order built nothing for its planned rooms; a completed one hands them to updateRooms().
@@ -795,7 +798,7 @@ namespace olam
         const auto it = m_orders.find(id.value);
         if (it == m_orders.end())
             return {};
-        const LocalCoord site = orderSite(it->second);
+        const LocalCoord site = siteOf(it->second);
         const GoodAmounts need = orderNeed(it->second);
         const GoodAmounts reserved = m_stockpiles.reservedFor(id);
         const GoodAmounts excess = reserved - need;
@@ -814,9 +817,19 @@ namespace olam
             return false;
         allocateMaterials(id);
         ConstructionOrder &o = m_orders.at(id.value);
-        const GoodAmounts taken = m_stockpiles.take(id, orderSite(o), o.source);
+        const GoodAmounts taken = m_stockpiles.take(id, siteOf(o), o.source);
         o.onSite += taken;
-        bool changed = !taken.empty();
+        m_revision += taken.empty() ? 0 : 1;
+        return assignDelivered(id) || !taken.empty();
+    }
+
+    bool ConstructionState::assignDelivered(OrderId id)
+    {
+        const auto it = m_orders.find(id.value);
+        if (it == m_orders.end())
+            return false;
+        ConstructionOrder &o = it->second;
+        bool changed = false;
         for (const StructureId component : o.components)
         {
             Structure &s = m_structures.at(component.value);
@@ -830,6 +843,47 @@ namespace olam
         }
         m_revision += changed ? 1 : 0;
         return changed;
+    }
+
+    GoodAmounts ConstructionState::pickUp(OrderId id, StockpileId stockpile, const GoodAmounts &max)
+    {
+        const auto it = m_orders.find(id.value);
+        if (it == m_orders.end())
+            return {};
+        const GoodAmounts taken = m_stockpiles.takeReserved(stockpile, id, max);
+        if (taken.empty())
+            return taken;
+        // Leftovers go back where the first load came from.
+        if (!it->second.source.isValid())
+            it->second.source = stockpile;
+        ++m_revision;
+        return taken;
+    }
+
+    bool ConstructionState::dropOff(OrderId id, const GoodAmounts &goods)
+    {
+        const auto it = m_orders.find(id.value);
+        if (it == m_orders.end())
+            return false;
+        it->second.onSite += goods;
+        ++m_revision;
+        assignDelivered(id);
+        return true;
+    }
+
+    LocalCoord ConstructionState::orderSite(OrderId id) const
+    {
+        const ConstructionOrder *o = order(id);
+        return o ? siteOf(*o) : LocalCoord{};
+    }
+
+    std::vector<OrderId> ConstructionState::orderIds() const
+    {
+        std::vector<OrderId> ids;
+        ids.reserve(m_orders.size());
+        for (const auto &[id, o] : m_orders)
+            ids.push_back(OrderId{id});
+        return ids;
     }
 
     std::optional<float> ConstructionState::beginConstruction(const SettlementMap &map, ResourceState &resources, StructureId id)
@@ -1056,7 +1110,7 @@ namespace olam
             for (int x = min.x; x <= max.x; ++x)
             {
                 const LocalCoord tile{x, y};
-                if (m_stockpiles.stockpileAt(tile).isValid() || !furnitureOnTile(tile).empty())
+                if (m_stockpiles.stockpileAt(tile).isValid() || !furnitureOnTile(tile).empty() || fieldAt(tile).isValid())
                     return PlacementError::Occupied;
                 error = worse(error, tileError(map, resources, tile, true));
             }
@@ -1087,6 +1141,99 @@ namespace olam
         return result;
     }
 
+    PlacementError ConstructionState::checkField(const SettlementMap &map, const ResourceState &resources, LocalCoord a, LocalCoord b) const
+    {
+        const LocalCoord min{std::min(a.x, b.x), std::min(a.y, b.y)};
+        const LocalCoord max{std::max(a.x, b.x), std::max(a.y, b.y)};
+        if (!map.isValid(min) || !map.isValid(max) || max.x - min.x >= kMaxStockpileSide || max.y - min.y >= kMaxStockpileSide)
+            return PlacementError::OutOfBounds;
+        PlacementError error = PlacementError::None;
+        std::uint32_t fertility = 0;
+        for (int y = min.y; y <= max.y; ++y)
+        {
+            for (int x = min.x; x <= max.x; ++x)
+            {
+                const LocalCoord tile{x, y};
+                if (m_stockpiles.stockpileAt(tile).isValid() || !furnitureOnTile(tile).empty() || fieldAt(tile).isValid() ||
+                    floorAt(tile).isValid())
+                    return PlacementError::Occupied;
+                error = worse(error, tileError(map, resources, tile, true));
+                if (map.isValid(tile))
+                    fertility += map.terrain().fertility[map.index(tile)];
+            }
+        }
+        // Poor ground is final, so it outranks obstructions that clearing would remove.
+        const auto tiles = static_cast<std::uint32_t>((max.x - min.x + 1) * (max.y - min.y + 1));
+        if ((error == PlacementError::None || isClearable(error)) && fertility / tiles < kMinFieldFertility)
+            return PlacementError::Infertile;
+        return error;
+    }
+
+    FieldResult ConstructionState::createField(const SettlementMap &map, ResourceState &resources, LocalCoord a, LocalCoord b,
+                                               bool clearObstructions)
+    {
+        FieldResult result;
+        result.error = checkField(map, resources, a, b);
+        const LocalCoord min{std::min(a.x, b.x), std::min(a.y, b.y)};
+        const LocalCoord max{std::max(a.x, b.x), std::max(a.y, b.y)};
+        if (isClearable(result.error) && clearObstructions)
+        {
+            for (int y = min.y; y <= max.y; ++y)
+            {
+                for (int x = min.x; x <= max.x; ++x)
+                    result.woodKg += clearTile(map, resources, {x, y});
+            }
+            result.error = checkField(map, resources, a, b);
+        }
+        if (result.error != PlacementError::None)
+            return result;
+        Field field{min, max, 0};
+        std::uint32_t fertility = 0;
+        for (int y = min.y; y <= max.y; ++y)
+        {
+            for (int x = min.x; x <= max.x; ++x)
+                fertility += map.terrain().fertility[map.index({x, y})];
+        }
+        field.fertility = static_cast<std::uint8_t>(fertility / field.tiles());
+        result.id = FieldId{m_nextFieldId++};
+        m_fields.emplace(result.id.value, field);
+        ++m_revision;
+        return result;
+    }
+
+    bool ConstructionState::removeField(FieldId id)
+    {
+        if (m_fields.erase(id.value) == 0)
+            return false;
+        ++m_revision;
+        return true;
+    }
+
+    const Field *ConstructionState::field(FieldId id) const
+    {
+        const auto it = m_fields.find(id.value);
+        return it != m_fields.end() ? &it->second : nullptr;
+    }
+
+    FieldId ConstructionState::fieldAt(LocalCoord tile) const
+    {
+        // Few fields: a scan is cheaper than an index.
+        for (const auto &[id, field] : m_fields)
+        {
+            if (field.contains(tile))
+                return FieldId{id};
+        }
+        return {};
+    }
+
+    std::vector<FieldId> ConstructionState::fieldIds() const
+    {
+        std::vector<FieldId> ids;
+        for (const auto &[id, field] : m_fields)
+            ids.push_back(FieldId{id});
+        return ids;
+    }
+
     bool ConstructionState::removeStockpile(StockpileId id)
     {
         if (!m_stockpiles.stockpile(id))
@@ -1096,13 +1243,20 @@ namespace olam
         return true;
     }
 
-    bool ConstructionState::debugAddGoods(StockpileId id, const GoodAmounts &goods)
+    bool ConstructionState::storeGoods(StockpileId id, const GoodAmounts &goods)
     {
         if (!m_stockpiles.stockpile(id) || goods.empty())
             return false;
         m_stockpiles.store(id, goods);
         ++m_revision;
         return true;
+    }
+
+    GoodAmounts ConstructionState::withdraw(StockpileId id, const GoodAmounts &max)
+    {
+        const GoodAmounts taken = m_stockpiles.takeAvailable(id, max);
+        m_revision += taken.empty() ? 0 : 1;
+        return taken;
     }
 
     GoodAmounts defaultFoundingGoods()
@@ -1181,6 +1335,17 @@ namespace olam
             writer.write(plan.tile.x);
             writer.write(plan.tile.y);
             writer.write(plan.function);
+        }
+        writer.write(m_nextFieldId);
+        writer.write(static_cast<std::uint32_t>(m_fields.size()));
+        for (const auto &[id, field] : m_fields)
+        {
+            writer.write(id);
+            writer.write(field.min.x);
+            writer.write(field.min.y);
+            writer.write(field.max.x);
+            writer.write(field.max.y);
+            writer.write(field.fertility);
         }
     }
 
@@ -1375,6 +1540,32 @@ namespace olam
                 if (!loaded.m_orders.contains(plan.order.value) || plan.function >= RoomFunction::Count || !map.isValid(plan.tile))
                     return "corrupt room plan";
                 loaded.m_roomPlans.push_back(plan);
+            }
+            if (reader.failed())
+                return "truncated construction state";
+        }
+        if (version >= 6)
+        {
+            std::uint32_t fields = 0;
+            reader.read(loaded.m_nextFieldId);
+            reader.read(fields);
+            for (std::uint32_t i = 0; i < fields && !reader.failed(); ++i)
+            {
+                std::uint32_t id = 0;
+                Field field;
+                reader.read(id);
+                reader.read(field.min.x);
+                reader.read(field.min.y);
+                reader.read(field.max.x);
+                reader.read(field.max.y);
+                reader.read(field.fertility);
+                if (reader.failed())
+                    break;
+                if (id == 0 || id >= loaded.m_nextFieldId || loaded.m_fields.contains(id) || !map.isValid(field.min) ||
+                    !map.isValid(field.max) || field.max.x < field.min.x || field.max.y < field.min.y ||
+                    field.max.x - field.min.x >= kMaxStockpileSide || field.max.y - field.min.y >= kMaxStockpileSide)
+                    return "corrupt field";
+                loaded.m_fields.emplace(id, field);
             }
             if (reader.failed())
                 return "truncated construction state";

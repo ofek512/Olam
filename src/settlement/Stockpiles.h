@@ -55,6 +55,10 @@ namespace olam
         GoodAmounts available(StockpileId id) const;
         // Everything an order holds in reservations.
         GoodAmounts reservedFor(OrderId order) const;
+        // What an order holds in one stockpile.
+        GoodAmounts reservation(StockpileId id, OrderId order) const;
+        // Stockpiles where an order holds a reservation, ascending.
+        std::vector<StockpileId> reservingFor(OrderId order) const;
         GoodAmounts totalStored() const;
         GoodAmounts totalAvailable() const;
         // Number of (stockpile, order) reservations.
@@ -76,6 +80,10 @@ namespace olam
         GoodAmounts take(OrderId order, LocalCoord near, StockpileId &source);
         // Takes unreserved goods directly (all or nothing), nearest stockpiles first.
         bool consume(const GoodAmounts &goods, LocalCoord near);
+        // Takes up to `max` of an order's reservation in one stockpile out of storage; returns what was taken.
+        GoodAmounts takeReserved(StockpileId id, OrderId order, const GoodAmounts &max);
+        // Takes up to `max` of one stockpile's unreserved goods; returns what was taken.
+        GoodAmounts takeAvailable(StockpileId id, const GoodAmounts &max);
         // Stockpiles by distance from `near` (then id).
         std::vector<std::uint32_t> byDistance(LocalCoord near) const;
         void write(ByteWriter &writer) const;

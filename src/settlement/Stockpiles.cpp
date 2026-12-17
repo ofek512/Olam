@@ -212,6 +212,46 @@ namespace olam
         return true;
     }
 
+    GoodAmounts Stockpiles::reservation(StockpileId id, OrderId order) const
+    {
+        const auto it = m_reservations.find({id.value, order.value});
+        return it != m_reservations.end() ? it->second : GoodAmounts{};
+    }
+
+    std::vector<StockpileId> Stockpiles::reservingFor(OrderId order) const
+    {
+        std::vector<StockpileId> ids;
+        for (const auto &[key, goods] : m_reservations)
+        {
+            if (key.second == order.value && !goods.empty())
+                ids.push_back(StockpileId{key.first});
+        }
+        return ids;
+    }
+
+    GoodAmounts Stockpiles::takeReserved(StockpileId id, OrderId order, const GoodAmounts &max)
+    {
+        const auto it = m_reservations.find({id.value, order.value});
+        if (it == m_reservations.end())
+            return {};
+        // A reservation never exceeds the stock (enforced on load and by every change).
+        const GoodAmounts taken = minimum(it->second, max);
+        it->second -= taken;
+        m_stockpiles.at(id.value).stored -= taken;
+        if (it->second.empty())
+            m_reservations.erase(it);
+        return taken;
+    }
+
+    GoodAmounts Stockpiles::takeAvailable(StockpileId id, const GoodAmounts &max)
+    {
+        if (!stockpile(id))
+            return {};
+        const GoodAmounts taken = minimum(available(id), max);
+        m_stockpiles.at(id.value).stored -= taken;
+        return taken;
+    }
+
     void Stockpiles::write(ByteWriter &writer) const
     {
         writer.write(m_nextId);

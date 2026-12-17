@@ -51,5 +51,6 @@ olam_add_test_executable(olam_settlement_tests
     settlement/TemplateTests.cpp
     settlement/RenovationTests.cpp
     settlement/FoundingCampTests.cpp
+    settlement/SimulationTests.cpp
 )
 target_link_libraries(olam_settlement_tests PRIVATE olam_settlement_views olam_worldgen)
