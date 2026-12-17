@@ -47,6 +47,8 @@ namespace olam
         std::size_t count() const { return m_stockpiles.size(); }
         // Ascending.
         std::vector<StockpileId> ids() const;
+        // The stockpile closest to `tile` (lower id on ties); invalid when there is none.
+        StockpileId nearest(LocalCoord tile) const;
 
         // Held for orders, and what is left for new reservations.
         GoodAmounts reserved(StockpileId id) const;

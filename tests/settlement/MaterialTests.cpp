@@ -305,9 +305,9 @@ OLAM_TEST(materials_round_trip_and_stay_deterministic)
     OLAM_CHECK(loaded.hash() == first.hash() && loaded.serialize(*s->map) == bytes);
     OLAM_CHECK(loaded.stockpiles().totalStored() == first.stockpiles().totalStored());
     OLAM_CHECK(loaded.stockpiles().reservationCount() == 1);
-    // A reservation larger than the stock is rejected: the last 20 bytes are its goods.
+    // A reservation larger than the stock is rejected: its goods are the 20 bytes before the room plan count.
     auto greedy = bytes;
-    greedy[greedy.size() - 20 + 2] = 0x7F;
+    greedy[greedy.size() - 4 - 20 + 2] = 0x7F;
     OLAM_CHECK(loaded.deserialize(*s->map, greedy).has_value());
     OLAM_CHECK(loaded.hash() == first.hash());
 }

@@ -140,6 +140,7 @@ add_library(olam_settlement STATIC
     src/settlement/Furniture.cpp
     src/settlement/RoomFunctions.cpp
     src/settlement/Stockpiles.cpp
+    src/settlement/Templates.cpp
 )
 target_link_libraries(olam_settlement
     PUBLIC olam_world

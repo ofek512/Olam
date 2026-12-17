@@ -19,6 +19,9 @@ namespace olam
         std::array<std::array<GoodAmounts, kMaterialCount>, kFurnitureCount> furniture{};
         // One tile of roof, by material.
         std::array<GoodAmounts, kMaterialCount> roofPerTile{};
+        // Share of a completed structure's cost (percent) its builders salvage when a renovation replaces it or it is
+        // demolished through an order (Phase 4B.6). Developer removal salvages nothing, as developer building is free.
+        std::uint32_t salvagePercent = 50;
 
         const GoodAmounts &structure(StructureKind kind, StructureMaterial material) const
         {

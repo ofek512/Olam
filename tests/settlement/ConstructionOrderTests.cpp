@@ -212,17 +212,23 @@ OLAM_TEST(unfinished_blueprints_can_be_edited_and_cancelled_partly)
     OLAM_CHECK(construction.structureCount() == 1 && construction.structure(built)->stage == ConstructionStage::Completed);
     OLAM_CHECK(!construction.structure(built)->order.isValid());
 
-    // A planned door may not replace finished work; an instant one may.
+    // A planned door over finished work renovates it: the wall stands until the door is built. Cancelling leaves it.
     const LocalEdge builtEdge = construction.structure(built)->edge();
     const OrderId next = construction.createOrder();
-    OLAM_CHECK(construction.placeEdge(*map, resources, StructureKind::Door, StructureMaterial::Timber, builtEdge,
-                                      {.stage = ConstructionStage::Planned, .order = next})
-                   .error == PlacementError::Occupied);
+    const PlacementResult renovation = construction.placeEdge(*map, resources, StructureKind::Door, StructureMaterial::Timber, builtEdge,
+                                                              {.stage = ConstructionStage::Planned, .order = next});
+    OLAM_CHECK(renovation.error == PlacementError::None && construction.edgeAt(builtEdge) == built);
+    OLAM_CHECK(construction.replacementOf(built) == renovation.id);
+    construction.cancelOrder(next);
+    OLAM_CHECK(construction.structure(built) && !construction.replacementOf(built).isValid());
+    // An instant door replaces it at once.
     OLAM_CHECK(construction.placeEdge(*map, resources, StructureKind::Door, StructureMaterial::Timber, builtEdge).error ==
                PlacementError::None);
+    OLAM_CHECK(!construction.structure(built));
     // An order nothing could be planned into stays empty until cancelled.
-    OLAM_CHECK(construction.order(next) && construction.order(next)->components.empty());
-    construction.cancelOrder(next);
+    const OrderId empty = construction.createOrder();
+    OLAM_CHECK(construction.order(empty) && construction.order(empty)->components.empty());
+    construction.cancelOrder(empty);
     OLAM_CHECK(construction.orderCount() == 0);
 }
 

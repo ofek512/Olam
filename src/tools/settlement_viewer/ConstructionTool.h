@@ -2,6 +2,7 @@
 
 #include "core/math/Vec2.h"
 #include "settlement/ConstructionState.h"
+#include "settlement/Templates.h"
 
 #include <array>
 #include <cstdint>
@@ -26,6 +27,8 @@ namespace olam
         // Phase 4B.4/4B.5.
         Furniture,
         Stockpile,
+        // Phase 4B.6: a premade building.
+        Template,
         Count,
     };
 
@@ -54,12 +57,16 @@ namespace olam
         Facing facing = Facing::North;
         // A tile of a stockpile being marked (kind is then unused).
         bool stockpile = false;
+        // Doors only: swings towards the first tile of edgeTiles().
+        bool flipped = false;
     };
 
     struct ToolResult
     {
         int placed = 0;
         int removed = 0;
+        // Remove in blueprint mode: completed structures planned to come down (renovations cancelled count as removed).
+        int demolitions = 0;
         int skipped = 0;
         // Most severe reason for skipping.
         PlacementError skipReason = PlacementError::None;
@@ -94,6 +101,13 @@ namespace olam
         // North-west cell of the selected piece centred on a map position.
         LocalCoord furnitureCell(Vec2 position) const;
 
+        // The template tool's building and its quarter turns clockwise (R turns it).
+        void selectTemplate(TemplateKind kind);
+        TemplateKind buildingTemplate() const { return m_template; }
+        int templateTurns() const { return m_templateTurns; }
+        // The selected template, turned and centred on a map position.
+        BuildingTemplate positionedTemplate(Vec2 position) const;
+
         bool dragging() const { return m_anchor.has_value(); }
         void beginDrag(Vec2 position) { m_anchor = position; }
         void cancelDrag() { m_anchor.reset(); }
@@ -102,8 +116,9 @@ namespace olam
         std::vector<PreviewItem> preview(const SettlementMap &map, const ResourceState &resources,
                                          const ConstructionState &construction, Vec2 cursor,
                                          const PlacementOptions &options = {}) const;
-        // Ends the drag at `cursor` and places what placementAllowed() accepts, skipping the rest (Remove: removes the
-        // previewed structures).
+        // Ends the drag at `cursor` and places what placementAllowed() accepts, skipping the rest (a template: all of
+        // it or nothing). Remove removes the previewed structures; when planning (stage below Completed) it instead
+        // plans the demolition of completed ones into `options.order` and cancels pending renovations.
         ToolResult commit(const SettlementMap &map, ResourceState &resources, ConstructionState &construction, Vec2 cursor,
                           PlacementOptions options);
 
@@ -117,6 +132,8 @@ namespace olam
         bool m_doorFlipped = false;
         FurnitureKind m_furniture = FurnitureKind::Bed;
         Facing m_facing = Facing::North;
+        TemplateKind m_template = TemplateKind::TemporaryShelter;
+        int m_templateTurns = 0;
         std::optional<Vec2> m_anchor;
     };
 

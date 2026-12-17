@@ -45,6 +45,11 @@ namespace olam
         // Furniture only.
         FurnitureKind furniture = FurnitureKind::Bed;
         Facing facing = Facing::North;
+        // Phase 4B.6: a renovation of the completed structure `replaces` in the same place. It is planned, supplied
+        // and built like any structure but holds no place of its own until it is completed, when it takes the old
+        // one's place (the old one stays in use meanwhile). A demolition is a copy of the old structure that removes it.
+        StructureId replaces;
+        bool demolition = false;
 
         LocalEdge edge() const { return {tile.x, tile.y, axis}; }
     };
@@ -152,12 +157,12 @@ namespace olam
         const ConstructionConfig &config() const { return m_config; }
         const ConstructionCosts &costs() const { return m_costs; }
 
-        // Why a wall or door cannot go on `edge` (None if it can). A door may replace a wall, but a planned door
-        // only an unfinished one (replacing finished work is renovation). Walls never cut through furniture.
+        // Why a wall or door cannot go on `edge` (None if it can). A door may replace an unfinished wall, and a
+        // completed wall or door may give way to anything different (a renovation when planned). Walls never cut
+        // through furniture.
         PlacementError checkEdge(const SettlementMap &map, const ResourceState &resources, StructureKind kind,
-                                 StructureMaterial material, LocalEdge edge,
-                                 ConstructionStage stage = ConstructionStage::Completed) const;
-        // Why a floor cannot cover `tile` (None if it can).
+                                 StructureMaterial material, LocalEdge edge) const;
+        // Why a floor cannot cover `tile` (None if it can). A completed floor may give way to another material.
         PlacementError checkFloor(const SettlementMap &map, const ResourceState &resources, StructureMaterial material,
                                   LocalCoord tile) const;
         // Why furniture cannot stand with its north-west cell at `cell`: ground like a floor, no other furniture
@@ -165,8 +170,8 @@ namespace olam
         PlacementError checkFurniture(const SettlementMap &map, const ResourceState &resources, FurnitureKind kind,
                                       StructureMaterial material, LocalCoord cell, Facing facing) const;
 
-        // Places a wall or door (a door replaces a wall on the edge) if placementAllowed(); clearing obstructions
-        // changes `resources`.
+        // Places a wall or door if placementAllowed(); clearing obstructions changes `resources`. Over a completed
+        // structure a plan becomes its renovation (see Structure::replaces); direct building replaces it at once.
         PlacementResult placeEdge(const SettlementMap &map, ResourceState &resources, StructureKind kind,
                                   StructureMaterial material, LocalEdge edge, const PlacementOptions &options = {});
         PlacementResult placeFloor(const SettlementMap &map, ResourceState &resources, StructureMaterial material,
@@ -176,7 +181,7 @@ namespace olam
 
         // False if there is no such structure. Ids are never reused. Removing a planned structure takes it out of
         // its order (a supplied one gives its materials back to the order); removing a completed one demolishes it
-        // at once (developer mode).
+        // at once (developer mode), together with its pending renovation.
         bool remove(StructureId id);
         // Floors and furniture on, and walls and doors on or inside, the tile rectangle (inclusive corners);
         // returns the count.
@@ -192,8 +197,17 @@ namespace olam
         const Structure *structure(StructureId id) const;
         std::size_t structureCount() const { return m_structures.size(); }
         // Floors, furniture, and walls and doors on or inside the tile rectangle (inclusive corners): floors row
-        // by row, then furniture by id, then edges row by row (the drawing order).
+        // by row, then furniture by id, then edges row by row (the drawing order), each followed by its pending
+        // renovation or demolition.
         std::vector<StructureId> structuresInRect(LocalCoord a, LocalCoord b) const;
+
+        // Renovation (Phase 4B.6). The pending renovation or demolition of a completed structure (invalid if none).
+        StructureId replacementOf(StructureId target) const;
+        // Plans taking down a completed structure as part of `order` (Occupied if it is unfinished or already being
+        // renovated). Builders salvage part of its cost when it comes down.
+        PlacementResult planDemolition(StructureId target, OrderId order);
+        // Goods builders salvage from a completed structure that a renovation or demolition takes away.
+        GoodAmounts salvage(const Structure &structure) const;
 
         // A new, empty construction order; planned structures join it through PlacementOptions::order.
         OrderId createOrder();
@@ -202,7 +216,7 @@ namespace olam
         std::size_t orderCount() const { return m_orders.size(); }
         // Earliest stage of the order's structures (Planned when empty); Count for an unknown order.
         ConstructionStage orderStage(OrderId id) const;
-        // Order of the structure on `edge` or `tile`, if any.
+        // Order of the structure on `edge` or `tile` (or of its pending renovation), if any.
         OrderId orderAt(LocalEdge edge) const;
         OrderId orderAt(LocalCoord tile) const;
 
@@ -237,6 +251,12 @@ namespace olam
         // Removes the order's unfinished structures (completed ones stay built) and the order, releasing its
         // reservations and returning delivered goods to a stockpile; returns the number of structures removed.
         std::size_t cancelOrder(OrderId id);
+        // Designates the room enclosing `tile` once the order's walls and doors are all built (templates, Phase
+        // 4B.6); without an order, the room there now. Only an unassigned room takes it. False for an unknown order
+        // or function, or without an order when no room encloses the tile.
+        bool planRoomFunction(OrderId order, LocalCoord tile, RoomFunction function);
+        // Designations still waiting for their rooms.
+        std::size_t pendingRoomFunctionCount() const { return m_roomPlans.size(); }
 
         // Stockpiles: tile rectangles of open ground that hold goods.
         const Stockpiles &stockpiles() const { return m_stockpiles; }
@@ -283,8 +303,16 @@ namespace olam
         // Where an order's materials go: its first structure.
         LocalCoord orderSite(const ConstructionOrder &order) const;
         StructureId add(const Structure &structure);
-        // Erases a structure and its index entry; returns its order, which the caller must prune.
+        // Index entries of a structure that holds its place (not a pending renovation).
+        void index(StructureId id, const Structure &structure);
+        void unindex(StructureId id, const Structure &structure);
+        // Erases a structure and its index entries (and its pending renovation); returns its order, which the
+        // caller must prune.
         OrderId erase(StructureId id);
+        // A renovation or demolition was completed: it takes the old structure's place, or removes it.
+        void finishRenovation(StructureId id);
+        // Whether the structure `existing` may give way to a new one of `kind` and `material`.
+        bool replaceable(StructureId existing, StructureKind kind, StructureMaterial material) const;
         // Drops an empty order, and closes one whose structures are all completed. Otherwise trims its
         // reservations to what it still needs.
         void pruneOrder(OrderId id);
@@ -296,7 +324,8 @@ namespace olam
         bool work(StructureId id, std::uint16_t units);
         // A completed wall or door appeared or vanished: rooms next to it need re-detection.
         void markRooms(const Structure &structure);
-        // Re-detects rooms around edges changed since the last update; every public edit ends with it.
+        // Re-detects rooms around edges changed since the last update and applies designations whose rooms are
+        // ready; every public edit ends with it.
         void updateRooms();
         void writeState(ByteWriter &writer) const;
 
@@ -309,6 +338,16 @@ namespace olam
         // Tile key -> furniture touching the tile.
         std::multimap<std::uint32_t, StructureId> m_furniture;
         std::map<std::uint32_t, ConstructionOrder> m_orders;
+        // Completed structure -> its pending renovation or demolition.
+        std::map<std::uint32_t, StructureId> m_replacements;
+        // Room designations waiting for their order's walls (see planRoomFunction), in planning order.
+        struct RoomPlan
+        {
+            OrderId order;
+            LocalCoord tile;
+            RoomFunction function = RoomFunction::Unassigned;
+        };
+        std::vector<RoomPlan> m_roomPlans;
         RoomIndex m_rooms;
         Stockpiles m_stockpiles;
         std::uint32_t m_nextId = 1;

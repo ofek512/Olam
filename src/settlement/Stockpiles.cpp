@@ -58,6 +58,12 @@ namespace olam
         return ids;
     }
 
+    StockpileId Stockpiles::nearest(LocalCoord tile) const
+    {
+        const std::vector<std::uint32_t> ids = byDistance(tile);
+        return ids.empty() ? StockpileId{} : StockpileId{ids.front()};
+    }
+
     GoodAmounts Stockpiles::reserved(StockpileId id) const
     {
         GoodAmounts total;

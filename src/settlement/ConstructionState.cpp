@@ -19,8 +19,8 @@ namespace olam
 
         constexpr std::uint32_t kMagic = 0x53434C4F; // "OLCS"
         // Version 1 (Phase 4B.1) had no construction orders, 2 (4B.2) no rooms, 3 (4B.3) no furniture, room
-        // functions, materials or stockpiles; all still load.
-        constexpr std::uint32_t kVersion = 4;
+        // functions, materials or stockpiles, 4 (4B.5) no renovations or planned room functions; all still load.
+        constexpr std::uint32_t kVersion = 5;
         // Index keys hold coordinates in 15 (edge y) and 16 bits.
         constexpr std::int32_t kMaxKeyCoord = 32766;
         // Largest stockpile side (tiles).
@@ -96,6 +96,18 @@ namespace olam
                 reader.read(kg);
         }
 
+        // Whether `renovation` may take the place of the completed structure `old`: a demolition is a copy of it, a
+        // renovation sits on the same edge (any edge structure) or tile (a floor).
+        bool samePlace(const Structure &old, const Structure &renovation)
+        {
+            if (renovation.demolition)
+                return old.kind == renovation.kind && old.tile == renovation.tile && old.axis == renovation.axis &&
+                       old.furniture == renovation.furniture && old.facing == renovation.facing;
+            if (isEdgeStructure(old.kind) && isEdgeStructure(renovation.kind))
+                return old.edge() == renovation.edge();
+            return old.kind == StructureKind::Floor && renovation.kind == StructureKind::Floor && old.tile == renovation.tile;
+        }
+
     } // namespace
 
     std::string_view toString(PlacementError error)
@@ -126,9 +138,11 @@ namespace olam
 
     std::uint16_t requiredWork(const Structure &structure)
     {
-        if (structure.kind == StructureKind::Furniture)
-            return furnitureInfo(structure.furniture).workRequired;
-        return structureProperties(structure.kind, structure.material).workRequired;
+        const std::uint16_t work = structure.kind == StructureKind::Furniture
+                                       ? furnitureInfo(structure.furniture).workRequired
+                                       : structureProperties(structure.kind, structure.material).workRequired;
+        // Taking something down is quicker than putting it up.
+        return structure.demolition ? static_cast<std::uint16_t>(std::max(1, work / 2)) : work;
     }
 
     CellRect furnitureCells(FurnitureKind kind, LocalCoord cell, Facing facing)
@@ -156,8 +170,21 @@ namespace olam
         return PlacementError::None;
     }
 
+    bool ConstructionState::replaceable(StructureId existing, StructureKind kind, StructureMaterial material) const
+    {
+        const Structure *s = structure(existing);
+        if (!s)
+            return true;
+        if (replacementOf(existing).isValid())
+            return false;
+        if (s->stage == ConstructionStage::Completed)
+            return s->kind != kind || s->material != material;
+        // Unfinished work is edited directly: a door may take an unfinished wall's place.
+        return kind == StructureKind::Door && s->kind == StructureKind::Wall;
+    }
+
     PlacementError ConstructionState::checkEdge(const SettlementMap &map, const ResourceState &resources, StructureKind kind,
-                                                StructureMaterial material, LocalEdge edge, ConstructionStage stage) const
+                                                StructureMaterial material, LocalEdge edge) const
     {
         OLAM_ASSERT(isEdgeStructure(kind));
         if (!isMaterialAllowed(kind, material))
@@ -166,13 +193,8 @@ namespace olam
         // Border edges have only one tile on the map; walls need ground on both sides.
         if (!map.isValid(a) || !map.isValid(b))
             return PlacementError::OutOfBounds;
-        if (const Structure *existing = structure(edgeAt(edge)))
-        {
-            const bool replaceable = kind == StructureKind::Door && existing->kind == StructureKind::Wall &&
-                                     (stage == ConstructionStage::Completed || existing->stage != ConstructionStage::Completed);
-            if (!replaceable)
-                return PlacementError::Occupied;
-        }
+        if (!replaceable(edgeAt(edge), kind, material))
+            return PlacementError::Occupied;
         // Furniture touching both tiles spans the edge.
         const std::vector<StructureId> onA = furnitureOnTile(a);
         for (const StructureId piece : furnitureOnTile(b))
@@ -194,7 +216,7 @@ namespace olam
             return PlacementError::InvalidMaterial;
         if (!map.isValid(tile))
             return PlacementError::OutOfBounds;
-        if (floorAt(tile).isValid())
+        if (!replaceable(floorAt(tile), StructureKind::Floor, material))
             return PlacementError::Occupied;
         return tileError(map, resources, tile, true);
     }
@@ -282,13 +304,13 @@ namespace olam
     {
         OLAM_ASSERT(!options.order.isValid() || (options.stage == ConstructionStage::Planned && order(options.order)));
         PlacementResult result;
-        result.error = checkEdge(map, resources, kind, material, edge, options.stage);
+        result.error = checkEdge(map, resources, kind, material, edge);
         // Clearable errors are the least severe, so nothing else is wrong once the site is cleared.
         if (isClearable(result.error) && options.clearObstructions && options.stage >= ConstructionStage::UnderConstruction)
         {
             for (const LocalCoord tile : edgeTiles(edge))
                 result.woodKg += clearTile(map, resources, tile);
-            result.error = checkEdge(map, resources, kind, material, edge, options.stage);
+            result.error = checkEdge(map, resources, kind, material, edge);
         }
         if (!placementAllowed(result.error, options))
             return result;
@@ -302,8 +324,17 @@ namespace olam
         structure.axis = edge.axis;
         structure.flipped = kind == StructureKind::Door && options.flipped;
         structure.order = options.order;
+        const StructureId existing = edgeAt(edge);
+        const Structure *old = this->structure(existing);
+        if (old && old->stage == ConstructionStage::Completed && options.stage < ConstructionStage::Completed)
+        {
+            // A plan over finished work renovates it; the old structure stays until the new one is built.
+            structure.replaces = existing;
+            result.id = add(structure);
+            return result;
+        }
         // A replaced wall's order is pruned only after the door is added: the door may join the same order.
-        const OrderId replacedOrder = edgeAt(edge).isValid() ? erase(edgeAt(edge)) : OrderId{};
+        const OrderId replacedOrder = existing.isValid() ? erase(existing) : OrderId{};
         result.id = add(structure);
         pruneOrder(replacedOrder);
         updateRooms();
@@ -331,7 +362,17 @@ namespace olam
         structure.stage = options.stage;
         structure.tile = tile;
         structure.order = options.order;
+        const StructureId existing = floorAt(tile);
+        if (existing.isValid() && options.stage < ConstructionStage::Completed)
+        {
+            structure.replaces = existing;
+            result.id = add(structure);
+            return result;
+        }
+        const OrderId replacedOrder = existing.isValid() ? erase(existing) : OrderId{};
         result.id = add(structure);
+        pruneOrder(replacedOrder);
+        updateRooms();
         return result;
     }
 
@@ -363,9 +404,8 @@ namespace olam
         return result;
     }
 
-    StructureId ConstructionState::add(const Structure &structure)
+    void ConstructionState::index(StructureId id, const Structure &structure)
     {
-        const StructureId id{m_nextId++};
         if (structure.kind == StructureKind::Floor)
             m_floors[tileKey(structure.tile)] = id;
         else if (structure.kind == StructureKind::Furniture)
@@ -375,21 +415,10 @@ namespace olam
         }
         else
             m_edges[edgeKey(structure.edge())] = id;
-        Structure &added = m_structures.emplace(id.value, structure).first->second;
-        if (added.stage == ConstructionStage::Completed)
-            added.workDone = requiredWork(added);
-        if (added.order.isValid())
-            m_orders.at(added.order.value).components.push_back(id);
-        markRooms(added);
-        ++m_revision;
-        return id;
     }
 
-    OrderId ConstructionState::erase(StructureId id)
+    void ConstructionState::unindex(StructureId id, const Structure &structure)
     {
-        const auto it = m_structures.find(id.value);
-        OLAM_ASSERT(it != m_structures.end());
-        const Structure &structure = it->second;
         if (structure.kind == StructureKind::Floor)
             m_floors.erase(tileKey(structure.tile));
         else if (structure.kind == StructureKind::Furniture)
@@ -409,6 +438,41 @@ namespace olam
         }
         else
             m_edges.erase(edgeKey(structure.edge()));
+    }
+
+    StructureId ConstructionState::add(const Structure &structure)
+    {
+        const StructureId id{m_nextId++};
+        if (structure.replaces.isValid())
+            m_replacements[structure.replaces.value] = id;
+        else
+            index(id, structure);
+        Structure &added = m_structures.emplace(id.value, structure).first->second;
+        if (added.stage == ConstructionStage::Completed)
+            added.workDone = requiredWork(added);
+        if (added.order.isValid())
+            m_orders.at(added.order.value).components.push_back(id);
+        markRooms(added);
+        ++m_revision;
+        return id;
+    }
+
+    OrderId ConstructionState::erase(StructureId id)
+    {
+        const auto it = m_structures.find(id.value);
+        OLAM_ASSERT(it != m_structures.end());
+        const Structure &structure = it->second;
+        if (structure.replaces.isValid())
+        {
+            m_replacements.erase(structure.replaces.value);
+        }
+        else
+        {
+            // A pending renovation goes with the structure it would replace.
+            if (const auto r = m_replacements.find(id.value); r != m_replacements.end())
+                pruneOrder(erase(r->second));
+            unindex(id, structure);
+        }
         markRooms(structure);
         const OrderId orderId = structure.order;
         if (orderId.isValid())
@@ -468,6 +532,9 @@ namespace olam
                 m_stockpiles.release(id, excess, orderSite(it->second));
             return;
         }
+        // An emptied order built nothing for its planned rooms; a completed one hands them to updateRooms().
+        if (it->second.components.empty())
+            std::erase_if(m_roomPlans, [&](const RoomPlan &plan) { return plan.order == id; });
         for (const StructureId component : it->second.components)
             m_structures.at(component.value).order = {};
         settleOrder(id, it->second);
@@ -486,11 +553,17 @@ namespace olam
 
     std::size_t ConstructionState::removeInRect(LocalCoord a, LocalCoord b)
     {
-        const std::vector<StructureId> ids = structuresInRect(a, b);
-        for (const StructureId id : ids)
+        std::size_t removed = 0;
+        for (const StructureId id : structuresInRect(a, b))
+        {
+            // A renovation listed after its structure already went with it.
+            if (!m_structures.contains(id.value))
+                continue;
             pruneOrder(erase(id));
+            ++removed;
+        }
         updateRooms();
-        return ids.size();
+        return removed;
     }
 
     StructureId ConstructionState::edgeAt(LocalEdge edge) const
@@ -575,7 +648,51 @@ namespace olam
                     ids.push_back(it->second);
             }
         }
-        return ids;
+        if (m_replacements.empty())
+            return ids;
+        std::vector<StructureId> withRenovations;
+        withRenovations.reserve(ids.size());
+        for (const StructureId id : ids)
+        {
+            withRenovations.push_back(id);
+            if (const StructureId renovation = replacementOf(id); renovation.isValid())
+                withRenovations.push_back(renovation);
+        }
+        return withRenovations;
+    }
+
+    StructureId ConstructionState::replacementOf(StructureId target) const
+    {
+        const auto it = m_replacements.find(target.value);
+        return it != m_replacements.end() ? it->second : StructureId{};
+    }
+
+    PlacementResult ConstructionState::planDemolition(StructureId target, OrderId order)
+    {
+        OLAM_ASSERT(!order.isValid() || this->order(order));
+        PlacementResult result;
+        const Structure *old = structure(target);
+        if (!old || old->stage != ConstructionStage::Completed || replacementOf(target).isValid())
+        {
+            result.error = PlacementError::Occupied;
+            return result;
+        }
+        Structure demolition = *old;
+        demolition.stage = ConstructionStage::Planned;
+        demolition.workDone = 0;
+        demolition.order = order;
+        demolition.replaces = target;
+        demolition.demolition = true;
+        result.id = add(demolition);
+        return result;
+    }
+
+    GoodAmounts ConstructionState::salvage(const Structure &structure) const
+    {
+        GoodAmounts goods = cost(structure);
+        for (std::uint32_t &kg : goods.kg)
+            kg = static_cast<std::uint32_t>(static_cast<std::uint64_t>(kg) * m_costs.salvagePercent / 100);
+        return goods;
     }
 
     OrderId ConstructionState::createOrder()
@@ -605,24 +722,33 @@ namespace olam
 
     OrderId ConstructionState::orderAt(LocalEdge edge) const
     {
-        const Structure *s = structure(edgeAt(edge));
+        const StructureId id = edgeAt(edge);
+        // A renovation's order first: the finished structure it replaces usually belongs to none.
+        if (const Structure *renovation = structure(replacementOf(id)); renovation && renovation->order.isValid())
+            return renovation->order;
+        const Structure *s = structure(id);
         return s ? s->order : OrderId{};
     }
 
     OrderId ConstructionState::orderAt(LocalCoord tile) const
     {
-        if (const Structure *s = structure(floorAt(tile)); s && s->order.isValid())
-            return s->order;
-        for (const StructureId piece : furnitureOnTile(tile))
+        std::vector<StructureId> ids = furnitureOnTile(tile);
+        ids.insert(ids.begin(), floorAt(tile));
+        for (const StructureId id : ids)
         {
-            if (const OrderId o = m_structures.at(piece.value).order; o.isValid())
-                return o;
+            if (const Structure *renovation = structure(replacementOf(id)); renovation && renovation->order.isValid())
+                return renovation->order;
+            if (const Structure *s = structure(id); s && s->order.isValid())
+                return s->order;
         }
         return {};
     }
 
     GoodAmounts ConstructionState::cost(const Structure &structure) const
     {
+        // Taking down costs only work (and gives back salvage).
+        if (structure.demolition)
+            return {};
         if (structure.kind == StructureKind::Furniture)
             return m_costs.furnitureCost(structure.furniture, structure.material);
         return m_costs.structure(structure.kind, structure.material);
@@ -739,10 +865,46 @@ namespace olam
         if (s.workDone >= required)
         {
             s.stage = ConstructionStage::Completed;
+            if (s.replaces.isValid())
+            {
+                finishRenovation(id);
+                return true;
+            }
             markRooms(s);
             pruneOrder(s.order);
         }
         return true;
+    }
+
+    void ConstructionState::finishRenovation(StructureId id)
+    {
+        Structure &s = m_structures.at(id.value);
+        const StructureId target = s.replaces;
+        const OrderId orderId = s.order;
+        const bool demolition = s.demolition;
+        m_replacements.erase(target.value);
+        s.replaces = {};
+        if (const Structure *old = structure(target))
+        {
+            // Builders keep what they salvage on site; it goes back to a stockpile with the order's leftovers.
+            const GoodAmounts salvaged = salvage(*old);
+            if (orderId.isValid())
+                m_orders.at(orderId.value).onSite += salvaged;
+            else if (const StockpileId nearest = m_stockpiles.nearest(siteTiles(*old).front()); nearest.isValid())
+                m_stockpiles.store(nearest, salvaged);
+            pruneOrder(erase(target));
+        }
+        if (demolition)
+        {
+            erase(id);
+        }
+        else
+        {
+            const Structure &built = m_structures.at(id.value);
+            index(id, built);
+            markRooms(built);
+        }
+        pruneOrder(orderId);
     }
 
     void ConstructionState::markRooms(const Structure &structure)
@@ -755,6 +917,47 @@ namespace olam
     {
         if (m_rooms.dirty())
             m_rooms.update(*this);
+        if (m_roomPlans.empty())
+            return;
+        // A plan waits until its order's walls and doors stand (or the order is done), then names the room there.
+        const auto ready = [&](const RoomPlan &plan)
+        {
+            const ConstructionOrder *o = order(plan.order);
+            return !o || std::all_of(o->components.begin(), o->components.end(), [&](StructureId c)
+                                     {
+                                         const Structure &s = m_structures.at(c.value);
+                                         return !isEdgeStructure(s.kind) || s.stage == ConstructionStage::Completed;
+                                     });
+        };
+        std::erase_if(m_roomPlans, [&](const RoomPlan &plan)
+                      {
+                          if (!ready(plan))
+                              return false;
+                          const RoomId room = m_rooms.roomAt(plan.tile);
+                          if (const Room *r = m_rooms.room(room); r && r->function == RoomFunction::Unassigned &&
+                                                                  m_rooms.setFunction(room, plan.function))
+                              ++m_revision;
+                          return true;
+                      });
+    }
+
+    bool ConstructionState::planRoomFunction(OrderId orderId, LocalCoord tile, RoomFunction function)
+    {
+        if (function >= RoomFunction::Count)
+            return false;
+        if (!orderId.isValid())
+        {
+            const RoomId room = m_rooms.roomAt(tile);
+            const Room *r = m_rooms.room(room);
+            return r && r->function == RoomFunction::Unassigned && setRoomFunction(room, function);
+        }
+        if (!order(orderId))
+            return false;
+        m_roomPlans.push_back({orderId, tile, function});
+        ++m_revision;
+        // Its walls may stand already.
+        updateRooms();
+        return true;
     }
 
     bool ConstructionState::setRoof(RoomId id, RoofSettings roof)
@@ -832,6 +1035,7 @@ namespace olam
             erase(component);
             ++removed;
         }
+        std::erase_if(m_roomPlans, [&](const RoomPlan &plan) { return plan.order == id; });
         settleOrder(id, m_orders.at(id.value));
         m_orders.erase(id.value);
         ++m_revision;
@@ -954,6 +1158,8 @@ namespace olam
             writer.write(s.order);
             writer.write(s.furniture);
             writer.write(s.facing);
+            writer.write(s.replaces);
+            writer.write(s.demolition);
         }
         writer.write(m_nextOrderId);
         writer.write(static_cast<std::uint32_t>(m_orders.size()));
@@ -968,6 +1174,14 @@ namespace olam
         }
         m_rooms.write(writer);
         m_stockpiles.write(writer);
+        writer.write(static_cast<std::uint32_t>(m_roomPlans.size()));
+        for (const RoomPlan &plan : m_roomPlans)
+        {
+            writer.write(plan.order);
+            writer.write(plan.tile.x);
+            writer.write(plan.tile.y);
+            writer.write(plan.function);
+        }
     }
 
     std::uint64_t ConstructionState::hash() const
@@ -1033,6 +1247,11 @@ namespace olam
                 reader.read(s.furniture);
                 reader.read(s.facing);
             }
+            if (version >= 5)
+            {
+                reader.read(s.replaces);
+                reader.read(s.demolition);
+            }
             if (reader.failed())
                 break;
             const bool furniture = s.kind == StructureKind::Furniture;
@@ -1041,6 +1260,18 @@ namespace olam
                 s.facing >= Facing::Count ||
                 !(furniture ? isFurnitureMaterial(s.furniture, s.material) : isMaterialAllowed(s.kind, s.material)))
                 return "corrupt structure entry";
+            if (s.replaces.isValid() || s.demolition)
+            {
+                // A renovation comes after the older, completed structure it replaces and holds no place itself.
+                const auto old = loaded.m_structures.find(s.replaces.value);
+                if (old == loaded.m_structures.end() || old->second.stage != ConstructionStage::Completed ||
+                    old->second.replaces.isValid() || loaded.m_replacements.contains(s.replaces.value) ||
+                    s.stage == ConstructionStage::Completed || !samePlace(old->second, s))
+                    return "corrupt renovation";
+                loaded.m_replacements.emplace(s.replaces.value, StructureId{id});
+                loaded.m_structures.emplace(id, s);
+                continue;
+            }
             if (furniture)
             {
                 const CellRect cells = furnitureCells(s);
@@ -1055,17 +1286,12 @@ namespace olam
                             return "structure off the map or overlapping";
                     }
                 }
-                for (const LocalCoord tile : loaded.siteTiles(s))
-                    loaded.m_furniture.emplace(tileKey(tile), StructureId{id});
             }
             else if (s.kind == StructureKind::Floor ? !map.isValid(s.tile) || loaded.floorAt(s.tile).isValid()
                                                     : !map.isValid(edgeTiles(s.edge())[0]) || !map.isValid(s.tile) ||
                                                           loaded.edgeAt(s.edge()).isValid())
                 return "structure off the map or overlapping";
-            else if (s.kind == StructureKind::Floor)
-                loaded.m_floors[tileKey(s.tile)] = StructureId{id};
-            else
-                loaded.m_edges[edgeKey(s.edge())] = StructureId{id};
+            loaded.index(StructureId{id}, s);
             loaded.m_structures.emplace(id, s);
         }
         std::uint32_t nextOrderId = 1;
@@ -1132,6 +1358,26 @@ namespace olam
                 if (!loaded.m_orders.contains(key.second))
                     return "stockpile reservation for an unknown order";
             }
+        }
+        if (version >= 5)
+        {
+            std::uint32_t plans = 0;
+            reader.read(plans);
+            for (std::uint32_t i = 0; i < plans && !reader.failed(); ++i)
+            {
+                RoomPlan plan;
+                reader.read(plan.order);
+                reader.read(plan.tile.x);
+                reader.read(plan.tile.y);
+                reader.read(plan.function);
+                if (reader.failed())
+                    break;
+                if (!loaded.m_orders.contains(plan.order.value) || plan.function >= RoomFunction::Count || !map.isValid(plan.tile))
+                    return "corrupt room plan";
+                loaded.m_roomPlans.push_back(plan);
+            }
+            if (reader.failed())
+                return "truncated construction state";
         }
         loaded.m_nextId = nextId;
         loaded.m_nextOrderId = nextOrderId;

@@ -30,7 +30,9 @@ namespace olam
 
         PreviewItem itemOf(const Structure &structure)
         {
-            return {structure.kind, structure.edge(), PlacementError::None, structure.furniture, structure.facing};
+            PreviewItem item{structure.kind, structure.edge(), PlacementError::None, structure.furniture, structure.facing};
+            item.flipped = structure.flipped;
+            return item;
         }
 
     } // namespace
@@ -51,6 +53,8 @@ namespace olam
             return "Furniture";
         case BuildTool::Stockpile:
             return "Stockpile";
+        case BuildTool::Template:
+            return "Template";
         case BuildTool::Count:
             break;
         }
@@ -151,6 +155,7 @@ namespace olam
             return StructureKind::Furniture;
         case BuildTool::Remove:
         case BuildTool::Stockpile:
+        case BuildTool::Template:
         case BuildTool::Count:
             break;
         }
@@ -205,7 +210,31 @@ namespace olam
         selectTool(BuildTool::Furniture);
     }
 
-    void ConstructionTool::rotate() { m_facing = static_cast<Facing>((static_cast<int>(m_facing) + 1) % static_cast<int>(Facing::Count)); }
+    void ConstructionTool::rotate()
+    {
+        if (m_tool == BuildTool::Template)
+            m_templateTurns = (m_templateTurns + 1) % 4;
+        else
+            m_facing = static_cast<Facing>((static_cast<int>(m_facing) + 1) % static_cast<int>(Facing::Count));
+    }
+
+    void ConstructionTool::selectTemplate(TemplateKind kind)
+    {
+        m_template = kind;
+        selectTool(BuildTool::Template);
+    }
+
+    BuildingTemplate ConstructionTool::positionedTemplate(Vec2 position) const
+    {
+        const BuildingTemplate &chosen = olam::buildingTemplate(m_template);
+        const bool turned = m_templateTurns % 2 == 1;
+        const auto w = static_cast<float>(turned ? chosen.height : chosen.width);
+        const auto h = static_cast<float>(turned ? chosen.width : chosen.height);
+        // The bounds' centre goes to the tile corner nearest the cursor (odd sizes: the cursor's tile centre).
+        const LocalCoord origin{static_cast<std::int32_t>(std::floor(position.x - w * 0.5f + 0.5f)),
+                                static_cast<std::int32_t>(std::floor(position.y - h * 0.5f + 0.5f))};
+        return positionTemplate(chosen, origin, m_templateTurns);
+    }
 
     LocalCoord ConstructionTool::furnitureCell(Vec2 position) const
     {
@@ -218,7 +247,7 @@ namespace olam
 
     std::vector<PreviewItem> ConstructionTool::preview(const SettlementMap &map, const ResourceState &resources,
                                                        const ConstructionState &construction, Vec2 cursor,
-                                                       const PlacementOptions &options) const
+                                                       const PlacementOptions & /*options*/) const
     {
         std::vector<PreviewItem> items;
         const Vec2 anchor = anchorOr(cursor);
@@ -226,14 +255,30 @@ namespace olam
         {
         case BuildTool::Wall:
             for (const LocalEdge edge : wallSegments(nearestCorner(anchor), nearestCorner(cursor)))
-                items.push_back({StructureKind::Wall, edge,
-                                 construction.checkEdge(map, resources, StructureKind::Wall, material(), edge, options.stage)});
+                items.push_back({StructureKind::Wall, edge, construction.checkEdge(map, resources, StructureKind::Wall, material(), edge)});
             break;
         case BuildTool::Door:
         {
             const LocalEdge edge = nearestEdge(cursor);
-            items.push_back({StructureKind::Door, edge,
-                             construction.checkEdge(map, resources, StructureKind::Door, material(), edge, options.stage)});
+            PreviewItem item{StructureKind::Door, edge, construction.checkEdge(map, resources, StructureKind::Door, material(), edge)};
+            item.flipped = m_doorFlipped;
+            items.push_back(item);
+            break;
+        }
+        case BuildTool::Template:
+        {
+            const BuildingTemplate positioned = positionedTemplate(cursor);
+            const TemplateCheck check = checkTemplate(map, resources, construction, positioned);
+            for (std::size_t i = 0; i < positioned.parts.size(); ++i)
+            {
+                // Parts that already stand (a shared wall) are not drawn again.
+                if (check.shared[i])
+                    continue;
+                const TemplatePart &part = positioned.parts[i];
+                PreviewItem item{part.kind, {part.at.x, part.at.y, part.axis}, check.errors[i], part.furniture, part.facing};
+                item.flipped = part.flipped;
+                items.push_back(item);
+            }
             break;
         }
         case BuildTool::Floor:
@@ -270,7 +315,11 @@ namespace olam
             if (!(from == to))
             {
                 for (const StructureId id : construction.structuresInRect(from, to))
-                    items.push_back(itemOf(*construction.structure(id)));
+                {
+                    // A pending renovation is handled through the structure it replaces.
+                    if (const Structure *s = construction.structure(id); !s->replaces.isValid())
+                        items.push_back(itemOf(*s));
+                }
                 break;
             }
             // A click removes furniture under it first.
@@ -322,6 +371,19 @@ namespace olam
             result.skipReason = made.error;
             return result;
         }
+        if (m_tool == BuildTool::Template)
+        {
+            const TemplateResult placed = placeTemplate(map, resources, construction, positionedTemplate(cursor), options);
+            result.placed = static_cast<int>(placed.placed);
+            result.woodKg = placed.woodKg;
+            if (placed.error != PlacementError::None)
+            {
+                result.skipped = 1;
+                result.skipReason = placed.error;
+            }
+            return result;
+        }
+        const bool planning = options.stage < ConstructionStage::Completed;
         for (const PreviewItem &item : items)
         {
             if (m_tool == BuildTool::Remove)
@@ -333,6 +395,18 @@ namespace olam
                     id = construction.furnitureAt({item.edge.x, item.edge.y});
                 else
                     id = construction.edgeAt(item.edge);
+                // Planning: finished work comes down through a blueprint, and a pending renovation is called off.
+                if (const StructureId renovation = construction.replacementOf(id); planning && renovation.isValid())
+                {
+                    result.removed += construction.remove(renovation) ? 1 : 0;
+                    continue;
+                }
+                const Structure *s = construction.structure(id);
+                if (planning && s && s->stage == ConstructionStage::Completed)
+                {
+                    result.demolitions += construction.planDemolition(id, options.order).error == PlacementError::None ? 1 : 0;
+                    continue;
+                }
                 result.removed += construction.remove(id) ? 1 : 0;
                 continue;
             }

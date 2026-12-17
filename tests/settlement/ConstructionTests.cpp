@@ -100,12 +100,12 @@ OLAM_TEST(walls_doors_and_floors_are_placed_on_clear_ground)
     // The same edge seen from the tile above is the same wall.
     OLAM_CHECK(construction.edgeAt(tileEdges({area->x, area->y - 1})[2]) == wall.id);
 
-    // A second wall on the edge conflicts; a floor beneath it does not.
-    OLAM_CHECK(construction.placeEdge(*map, resources, StructureKind::Wall, StructureMaterial::RoughStone, edge).error ==
+    // A second identical wall on the edge conflicts; a floor beneath it does not.
+    OLAM_CHECK(construction.placeEdge(*map, resources, StructureKind::Wall, StructureMaterial::Timber, edge).error ==
                PlacementError::Occupied);
     const PlacementResult floor = construction.placeFloor(*map, resources, StructureMaterial::PackedEarth, *area);
     OLAM_CHECK(floor.error == PlacementError::None && construction.floorAt(*area) == floor.id);
-    OLAM_CHECK(construction.placeFloor(*map, resources, StructureMaterial::WoodPlank, *area).error == PlacementError::Occupied);
+    OLAM_CHECK(construction.placeFloor(*map, resources, StructureMaterial::PackedEarth, *area).error == PlacementError::Occupied);
 
     // A door fills an opening: an empty edge, or the place of a wall it replaces.
     const LocalEdge side{area->x, area->y, EdgeAxis::West};
@@ -115,11 +115,12 @@ OLAM_TEST(walls_doors_and_floors_are_placed_on_clear_ground)
     const PlacementResult replacing = construction.placeEdge(*map, resources, StructureKind::Door, StructureMaterial::Timber, edge);
     OLAM_CHECK(replacing.error == PlacementError::None);
     OLAM_CHECK(construction.structure(wall.id) == nullptr && construction.edgeAt(edge) == replacing.id);
-    // Walls do not replace doors, and doors do not stack.
-    OLAM_CHECK(construction.placeEdge(*map, resources, StructureKind::Wall, StructureMaterial::Timber, side).error ==
-               PlacementError::Occupied);
+    // Doors do not stack, but finished work gives way to anything different (renovation, Phase 4B.6): directly
+    // built, a wall closes the doorway at once.
     OLAM_CHECK(construction.placeEdge(*map, resources, StructureKind::Door, StructureMaterial::Timber, side).error ==
                PlacementError::Occupied);
+    const PlacementResult walledUp = construction.placeEdge(*map, resources, StructureKind::Wall, StructureMaterial::Timber, side);
+    OLAM_CHECK(walledUp.error == PlacementError::None && construction.edgeAt(side) == walledUp.id && !construction.structure(door.id));
     OLAM_CHECK(construction.structureCount() == 3);
 
     // Construction is an overlay: the generated map and its natural resources are untouched.
