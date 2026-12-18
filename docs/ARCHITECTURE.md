@@ -272,13 +272,15 @@ Plan: [4BPlan.md](../4BPlan.md). Data lives in `olam_settlement` (no SDL); tools
 `SettlementSimulation` (`olam_settlement`, no SDL) owns the settlers of the active settlement and is ticked by the
 app's fixed 20 tps clock (`m_speed` ticks per clock tick: 1, 2, 4, 8; Space pauses), also while the world map is shown.
 
-- **Time**: 300 ticks an hour, 7200 a day (six real minutes at normal speed), 48 days a year; tick 0 is 6:00 of day
-  1. Walking (64/256 tile per tick, 5 tiles per real second) and work are faster than "real" time, as in other colony
+- **Time**: 300 ticks an hour, 7200 a day (six real minutes at normal speed), 12 days a year (Phase 5A: short years so
+  people grow up and age within a game; a year is 72 real minutes at normal speed, 9 at the fastest); tick 0 is 6:00
+  of day 1. Walking (64/256 tile per tick, 5 tiles per real second) and work are faster than "real" time, as in other colony
   games. Balancing numbers are plain data (`SimulationConfig`).
 - **Determinism**: settlers act in id order, and every random choice hashes the seed, the tick and a salt
   (`roll`), so there is no generator state; the seed derives from the world seed and the site.
 - **Settlers** (`Population.h`): id (never reused), name, job, tile, current walk, task, carried goods, food and rest
-  (0..100000), bed, daily tallies and standard of living. A dense vector sorted by id: enough for tens to hundreds;
+  (0..100000), bed, daily tallies and standard of living; Phase 5A adds sex, birth day (age = days since / 12),
+  partner, mother, father, last birth, starving days and experience per skill. A dense vector sorted by id: enough for tens to hundreds;
   a struct-of-arrays layout waits for profiling at thousands.
 - **Walking** (`Pathfinding.h`): A* on the 4-neighbour tile grid, unit costs, Manhattan heuristic to a goal rectangle,
   ties by tile index. Deep water is impassable, brooks and marshes are waded, completed walls block their edge
@@ -301,25 +303,39 @@ app's fixed 20 tps clock (`m_speed` ticks per clock tick: 1, 2, 4, 8; Space paus
   yet). Debug V / C still work.
 - **Economy** (4D): felled trees (`fellTree`) and harvests become ground piles that laborers and haulers carry to the
   nearest stockpile; foragers fill a basket from up to five patches (food, reeds as thatch, deadwood as wood);
-  quarriers cut stone or dig clay at the nearest deposit tile (deposits do not run out yet). Forage regrows a 48th
+  quarriers cut stone or dig clay at the nearest deposit tile (deposits do not run out yet). Forage regrows a 12th
   of a year each dawn. **Fields** (`ConstructionState::createField`, tile rectangles of fertile open ground, mean
   fertility at least 40, trees cleared as laid out) are sown, grow for 6 days and yield 1-4 kg of food per tile by
   fertility; crops live in the simulation. Wild food is far too scarce to feed a village (a play-through finds
   20-60 kg within 120 m), so fields are the lasting food. A `DailyLedger` records gathered, eaten and built goods,
   arrivals and departures.
-- **Housing**: beds are assigned when construction or the population changes: sleeping places of working bedrooms
-  and dormitories (limited by the room's sleeper cap), private rooms first, then by comfort; settlers keep a bed that
-  still exists.
+- **Housing**: beds are assigned when construction or the population changes and at dawn: sleeping places of working
+  bedrooms and dormitories (limited by the room's sleeper cap), private rooms first, then by comfort. Phase 5A: couples
+  are housed first, together in one piece (a double bed) where possible, then single adults, then children, each in
+  id order; the assignment is recomputed, and deterministic, so the same settlers keep the same beds.
 - **Standard of living** (4F, `scoreLiving`): at dawn from the day lived: housing (camp 10, communal 35 + comfort/3,
   private 55 + 0.45 comfort) 40 %, food (mean fullness, 60 % counts as fed) 35 %, rest (bed 100, rough 40, scaled by
   hours) 25 %, plus 4 points for each working kitchen, dining hall, shrine and infirmary.
 - **Growth** (4E): at dawn newcomers arrive at the camp (1 to 4) when beds are free, stored food lasts 7 days and
-  the average standard reaches 40; the lowest-id settler miserable (below 25) for three days leaves. No births or
-  deaths yet (Phase 5A).
-- **Saves**: blob `OLSM` version 1 (settlers, piles, ledgers, crops, job targets); settlement saves are version 2
-  (version 1 loads and re-spawns the camp's settlers).
+  the average standard reaches 40; the lowest-id adult miserable (below 25) for three days leaves, with their partner
+  and young children.
+- **Population structure** (5A): founders and newcomers come as households: 45 % couples (a third with one or two
+  children), the rest single adults of 16 to 40, with up to 25 000 ticks of experience per skill. Stages: children
+  (under 15) have no job and play near their mother; adults; elders (55+) work at three quarters speed. **Skills**
+  (building, woodcutting, foraging, quarrying, farming) grow with each tick of their work, level = 100 xp / (xp +
+  50 000); work speed is 80 % unskilled to 120 % master and scales the task timers (builders accumulate speed per unit
+  of work). Jobs go to the laborers most skilled at them. At dawn (`lifeEvents`): settlers starving (mean food below
+  5 %) three days die; old age kills with a yearly chance of (age - 50)^2 / 900 (certain at 80); a single woman of
+  16-54 pairs with a 15 % daily chance with the single man closest in age (within 12 years, not close kin); a couple
+  has a child with a 35 % yearly chance when the mother (16-44) has a private bedroom, food lasts 5 days, her standard
+  is at least 40 and her last child is a year old. Couples are of a woman and a man so that they can have children.
+  Sickness, injuries and cold are Phase 5E.
+- **Saves**: blob `OLSM` version 2 (settlers with family and skills, piles, ledgers with born and died, crops, job
+  targets); version 1 loads with single adults of 18-39 from their ids. Settlement saves are version 2 (version 1
+  loads and re-spawns the camp's settlers).
 - **Viewer**: settlers are drawn per frame as quads in the job's colour with their load (`PopulationViews.h`), ground
-  piles and fields under them, then a night shade. A click selects a settler (panel: task, needs, bed, standard);
+  piles and fields under them, then a night shade; children smaller. A click selects a settler (panel: task, needs,
+  bed, standard; age, sex, family, skills);
   the People panel sets job targets and speed and shows yesterday's ledger and news. The view texture rebuilds on
   resource changes at most every 3 s (gatherers change resources constantly; sprites follow at once).
 - **Headless**: `olam_generate --local <site> --simulate <days>` founds a camp, plans the five templates and a field

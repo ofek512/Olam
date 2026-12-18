@@ -12,6 +12,7 @@
 #include <format>
 #include <limits>
 #include <set>
+#include <utility>
 
 namespace olam
 {
@@ -20,7 +21,8 @@ namespace olam
     {
 
         constexpr std::uint32_t kMagic = 0x4D534C4F; // "OLSM"
-        constexpr std::uint32_t kVersion = 1;
+        // Version 2 (Phase 5A): sex, birth day, family, skills; born and died in the ledger.
+        constexpr std::uint32_t kVersion = 2;
         constexpr std::size_t kMaxEvents = 8;
         constexpr std::uint32_t kMaxSettlers = 100000;
         // Ticks an idle settler waits before looking for work again, and a target that could not be reached is
@@ -44,6 +46,13 @@ namespace olam
             kRollStroll,
             kRollImmigrants,
             kRollCamp,
+            kRollHousehold,
+            kRollAge,
+            kRollSex,
+            kRollSkill,
+            kRollPair,
+            kRollBirth,
+            kRollDeath,
         };
 
         std::uint32_t tileKey(LocalCoord tile) { return (static_cast<std::uint32_t>(tile.y) << 16) | static_cast<std::uint32_t>(tile.x); }
@@ -127,6 +136,8 @@ namespace olam
 
         void writeLedger(ByteWriter &writer, const DailyLedger &ledger)
         {
+            writer.write(ledger.born);
+            writer.write(ledger.died);
             writer.write(ledger.day);
             writeGoods(writer, ledger.gathered);
             writeGoods(writer, ledger.eaten);
@@ -135,8 +146,13 @@ namespace olam
             writer.write(ledger.left);
         }
 
-        void readLedger(ByteReader &reader, DailyLedger &ledger)
+        void readLedger(ByteReader &reader, DailyLedger &ledger, std::uint32_t version)
         {
+            if (version >= 2)
+            {
+                reader.read(ledger.born);
+                reader.read(ledger.died);
+            }
             reader.read(ledger.day);
             readGoods(reader, ledger.gathered);
             readGoods(reader, ledger.eaten);
@@ -197,6 +213,11 @@ namespace olam
         return it != m_settlers.end() && it->id == id ? &*it : nullptr;
     }
 
+    Settler *SettlementSimulation::settlerMut(SettlerId id)
+    {
+        return const_cast<Settler *>(std::as_const(*this).settler(id));
+    }
+
     std::uint32_t SettlementSimulation::jobCount(Job job) const
     {
         return static_cast<std::uint32_t>(std::count_if(m_settlers.begin(), m_settlers.end(), [&](const Settler &s) { return s.job == job; }));
@@ -212,7 +233,14 @@ namespace olam
 
     void SettlementSimulation::reassignJobs()
     {
-        // Too many: the newest specialists go back to laboring. Too few: the oldest laborers take the job.
+        // Children have no job.
+        for (Settler &s : m_settlers)
+        {
+            if (stage(s) == LifeStage::Child)
+                s.job = Job::Laborer;
+        }
+        // Too many: the newest specialists go back to laboring. Too few: the laborers most skilled at the job take it
+        // (the oldest first among equals).
         for (std::size_t j = 1; j < kJobCount; ++j)
         {
             const auto job = static_cast<Job>(j);
@@ -230,17 +258,71 @@ namespace olam
         {
             const auto job = static_cast<Job>(j);
             std::uint32_t count = jobCount(job);
-            for (Settler &s : m_settlers)
+            const Skill skill = jobSkill(job);
+            while (count < m_jobTargets[j])
             {
-                if (count >= m_jobTargets[j])
-                    break;
-                if (s.job == Job::Laborer)
+                Settler *best = nullptr;
+                for (Settler &s : m_settlers)
                 {
-                    s.job = job;
-                    ++count;
+                    if (s.job != Job::Laborer || stage(s) == LifeStage::Child)
+                        continue;
+                    if (!best || (skill != Skill::Count && s.experience[static_cast<std::size_t>(skill)] > best->experience[static_cast<std::size_t>(skill)]))
+                        best = &s;
                 }
+                if (!best)
+                    break;
+                best->job = job;
+                ++count;
             }
         }
+    }
+
+    PopulationCounts SettlementSimulation::counts() const
+    {
+        PopulationCounts counts;
+        for (const Settler &s : m_settlers)
+        {
+            switch (stage(s))
+            {
+            case LifeStage::Child:
+                ++counts.children;
+                break;
+            case LifeStage::Adult:
+                ++counts.adults;
+                break;
+            case LifeStage::Elder:
+                ++counts.elders;
+                break;
+            }
+            if (s.partner.isValid() && s.id < s.partner)
+                ++counts.couples;
+        }
+        return counts;
+    }
+
+    std::vector<SettlerId> SettlementSimulation::children(SettlerId parent) const
+    {
+        std::vector<SettlerId> out;
+        for (const Settler &s : m_settlers)
+        {
+            if (s.mother == parent || s.father == parent)
+                out.push_back(s.id);
+        }
+        return out;
+    }
+
+    std::uint32_t SettlementSimulation::workTicks(const Settler &s, Skill skill, std::uint32_t baseTicks) const
+    {
+        const std::uint8_t level = skill == Skill::Count ? 0 : s.skill(skill);
+        return std::max<std::uint32_t>(1, baseTicks * 100 / workSpeed(level, stage(s)));
+    }
+
+    void SettlementSimulation::practise(Settler &s, Skill skill, std::uint32_t ticks)
+    {
+        if (skill == Skill::Count)
+            return;
+        std::uint32_t &xp = s.experience[static_cast<std::size_t>(skill)];
+        xp = static_cast<std::uint32_t>(std::min<std::uint64_t>(std::numeric_limits<std::uint32_t>::max(), static_cast<std::uint64_t>(xp) + ticks));
     }
 
     GoodAmounts SettlementSimulation::pileAt(LocalCoord tile) const
@@ -323,10 +405,12 @@ namespace olam
             std::erase_if(m_blocked, [&](const auto &entry) { return entry.second <= m_tick; });
     }
 
-    Settler &SettlementSimulation::spawn(const SettlementMap &map, LocalCoord near)
+    Settler &SettlementSimulation::spawn(const SettlementMap &map, LocalCoord near, Sex sex, std::int32_t born)
     {
         Settler s;
         s.id = SettlerId{m_nextSettlerId++};
+        s.sex = sex;
+        s.born = born;
         s.name = settlerName(deriveSeed(m_seed, kRollName * 0x1000000ull + s.id.value));
         s.tile = near;
         rings(near, 12, [&](LocalCoord t)
@@ -342,17 +426,79 @@ namespace olam
         return m_settlers.back();
     }
 
+    std::uint32_t SettlementSimulation::spawnHousehold(const SettlementMap &map, LocalCoord near, std::uint32_t room, std::uint64_t salt)
+    {
+        if (room == 0)
+            return 0;
+        const auto today = static_cast<std::int32_t>(day());
+        const auto rollIn = [&](std::uint64_t purpose, std::uint64_t k, std::uint32_t lo, std::uint32_t hi)
+        { return lo + roll(purpose, salt * 64 + k, hi - lo + 1); };
+        // Born this many years ago, at some day of that year.
+        const auto bornAgo = [&](std::uint32_t years, std::uint64_t k)
+        { return today - static_cast<std::int32_t>(years * kDaysPerYear + roll(kRollAge, salt * 64 + 32 + k, kDaysPerYear)); };
+        // Adults bring some experience of every kind of work.
+        const auto skilled = [&](Settler &s, std::uint64_t k)
+        {
+            for (std::size_t i = 0; i < kSkillCount; ++i)
+                s.experience[i] = roll(kRollSkill, salt * 64 + k * 8 + i, 25000);
+        };
+        const auto place = [&](std::uint64_t k)
+        {
+            return LocalCoord{near.x + static_cast<int>(roll(kRollSpawn, salt * 64 + k * 2, 7)) - 3,
+                              near.y + static_cast<int>(roll(kRollSpawn, salt * 64 + k * 2 + 1, 7)) - 3};
+        };
+
+        // Nearly half are couples, a third of those with children; the others single adults.
+        if (room >= 2 && roll(kRollHousehold, salt, 100) < 45)
+        {
+            const std::uint32_t herAge = rollIn(kRollAge, 1, 18, 38);
+            const std::uint32_t hisAge = std::max<std::uint32_t>(18, herAge + rollIn(kRollAge, 2, 0, 8) - 2);
+            Settler &her = spawn(map, place(1), Sex::Female, bornAgo(herAge, 1));
+            skilled(her, 1);
+            const SettlerId mother = her.id;
+            Settler &him = spawn(map, place(2), Sex::Male, bornAgo(hisAge, 2));
+            skilled(him, 2);
+            const SettlerId father = him.id;
+            him.partner = mother;
+            settlerMut(mother)->partner = father;
+            std::uint32_t people = 2;
+            const std::uint32_t kids = roll(kRollHousehold, salt + 1, 3) == 0 ? std::min<std::uint32_t>(room - 2, rollIn(kRollHousehold, 3, 1, 2)) : 0;
+            for (std::uint32_t k = 0; k < kids && herAge >= 18; ++k)
+            {
+                const std::uint32_t age = rollIn(kRollAge, 4 + k, 0, std::min<std::uint32_t>(12, herAge - 17));
+                Settler &child = spawn(map, place(4 + k), roll(kRollSex, salt * 64 + k, 2) == 0 ? Sex::Female : Sex::Male, bornAgo(age, 4 + k));
+                child.mother = mother;
+                child.father = father;
+                Settler *m = settlerMut(mother);
+                m->lastBirth = std::max(m->lastBirth, child.born);
+                ++people;
+            }
+            return people;
+        }
+        Settler &single = spawn(map, place(1), roll(kRollSex, salt * 64, 2) == 0 ? Sex::Female : Sex::Male, bornAgo(rollIn(kRollAge, 1, 16, 40), 1));
+        skilled(single, 1);
+        return 1;
+    }
+
     void SettlementSimulation::spawnSettlers(const SettlementMap &map, LocalCoord center, std::uint32_t count)
     {
         m_camp = center;
-        for (std::uint32_t i = 0; i < count; ++i)
-        {
-            const LocalCoord near{center.x + static_cast<int>(roll(kRollSpawn, i * 2, 7)) - 3,
-                                  center.y + static_cast<int>(roll(kRollSpawn, i * 2 + 1, 7)) - 3};
-            spawn(map, near);
-        }
+        std::uint32_t spawned = 0;
+        for (std::uint64_t household = 0; spawned < count; ++household)
+            spawned += spawnHousehold(map, center, count - spawned, household);
         reassignJobs();
         event(std::format("{} settlers made camp", count));
+    }
+
+    void SettlementSimulation::removeSettler(SettlerId id)
+    {
+        const auto it = std::find_if(m_settlers.begin(), m_settlers.end(), [&](const Settler &s) { return s.id == id; });
+        if (it == m_settlers.end())
+            return;
+        addPile(it->tile, it->carrying);
+        if (Settler *partner = settlerMut(it->partner))
+            partner->partner = {};
+        m_settlers.erase(it);
     }
 
     void SettlementSimulation::tick(const SettlementMap &map, ResourceState &resources, ConstructionState &construction)
@@ -530,6 +676,18 @@ namespace olam
         if (!s.carrying.empty())
         {
             storeCarried(s);
+            return;
+        }
+        // Children play near their mother (or the camp).
+        if (stage(s) == LifeStage::Child)
+        {
+            const Settler *mother = settler(s.mother);
+            const LocalCoord home = mother ? mother->tile : m_camp;
+            s.task = {};
+            s.task.kind = TaskKind::Idle;
+            s.task.timer = static_cast<std::uint32_t>(kIdleTicks) + roll(kRollIdle, s.id.value, 120);
+            s.task.target = {home.x + static_cast<int>(roll(kRollStroll, s.id.value * 2 + 1, 7)) - 3,
+                             home.y + static_cast<int>(roll(kRollStroll, s.id.value * 2 + 2, 7)) - 3};
             return;
         }
         if (chooseWork(map, resources, construction, s, s.job) ||
@@ -966,9 +1124,13 @@ namespace olam
                 addPile(site, {{Good::Wood, static_cast<std::uint32_t>(wood + 0.5f)}});
                 return;
             }
-            if (++task.timer % m_config.ticksPerWork == 0)
+            // Skill sets the pace: a unit of work every ticksPerWork ticks at 100 % speed.
+            task.timer += workSpeed(s.skill(Skill::Building), stage(s));
+            if (task.timer >= 100 * m_config.ticksPerWork)
             {
+                task.timer -= 100 * m_config.ticksPerWork;
                 construction.addWork(task.structure, 1);
+                practise(s, Skill::Building, m_config.ticksPerWork);
                 const Structure *after = construction.structure(task.structure);
                 if (!after || after->stage == ConstructionStage::Completed)
                     finish(s);
@@ -987,12 +1149,14 @@ namespace olam
             if (task.step == 0)
             {
                 if (go(expand({room->min, room->max}, 1), key(TaskKind::Roof, task.room.value)))
-                    task.timer = (static_cast<std::uint32_t>(room->tiles.size()) - room->roofBuiltTiles) * m_config.roofTicksPerTile;
+                    task.timer = workTicks(s, Skill::Building,
+                                           (static_cast<std::uint32_t>(room->tiles.size()) - room->roofBuiltTiles) * m_config.roofTicksPerTile);
                 return;
             }
             if (task.timer > 0)
             {
                 --task.timer;
+                practise(s, Skill::Building, 1);
                 return;
             }
             // Roofers take the thatch and timber from the stockpiles as they finish (a simplification: no hauling).
@@ -1120,12 +1284,13 @@ namespace olam
             if (task.step == 0)
             {
                 if (go(expand(TileRect::of(task.target), 1), key(TaskKind::Fell, tileKey(task.target))))
-                    task.timer = m_config.fellTicks;
+                    task.timer = workTicks(s, Skill::Woodcutting, m_config.fellTicks);
                 return;
             }
             if (task.timer > 0)
             {
                 --task.timer;
+                practise(s, Skill::Woodcutting, 1);
                 return;
             }
             const auto wood = static_cast<std::uint32_t>(resources.fellTree(map, tree) + 0.5f);
@@ -1151,12 +1316,13 @@ namespace olam
                     return;
                 }
                 if (go(expand(TileRect::of(task.target), 1), key(TaskKind::Forage, tileKey(task.target))))
-                    task.timer = m_config.forageTicks;
+                    task.timer = workTicks(s, Skill::Foraging, m_config.forageTicks);
                 return;
             }
             if (task.timer > 0)
             {
                 --task.timer;
+                practise(s, Skill::Foraging, 1);
                 return;
             }
             Good good = Good::Food;
@@ -1188,12 +1354,13 @@ namespace olam
             if (task.step == 0)
             {
                 if (go(expand(TileRect::of(task.target), 1), key(TaskKind::Quarry, tileKey(task.target))))
-                    task.timer = m_config.quarryTicks;
+                    task.timer = workTicks(s, Skill::Quarrying, m_config.quarryTicks);
                 return;
             }
             if (task.timer > 0)
             {
                 --task.timer;
+                practise(s, Skill::Quarrying, 1);
                 return;
             }
             s.carrying[task.good] += m_config.carryKg;
@@ -1213,12 +1380,13 @@ namespace olam
             if (task.step == 0)
             {
                 if (go({field->min, field->max}, key(TaskKind::Farm, task.field.value)))
-                    task.timer = field->tiles() * m_config.farmTicksPerTile;
+                    task.timer = workTicks(s, Skill::Farming, field->tiles() * m_config.farmTicksPerTile);
                 return;
             }
             if (task.timer > 0)
             {
                 --task.timer;
+                practise(s, Skill::Farming, 1);
                 return;
             }
             Crop &c = m_crops[task.field.value];
@@ -1312,37 +1480,149 @@ namespace olam
         }
         m_beds = static_cast<std::uint32_t>(slots.size());
 
-        // Settlers keep a bed that still exists; the others take free ones in id order.
-        std::set<std::pair<std::uint32_t, std::uint8_t>> taken;
-        const auto find = [&](StructureId piece, std::uint8_t k)
-        { return std::find_if(slots.begin(), slots.end(), [&](const Slot &slot) { return slot.piece == piece && slot.slot == k; }); };
+        // Phase 5A: couples first, together in one piece (a double bed) where they can, then single adults, then
+        // children; within each, in id order. Deterministic, so the same settlers keep the same beds.
         for (Settler &s : m_settlers)
         {
-            const auto it = s.bed.isValid() ? find(s.bed, s.bedSlot) : slots.end();
-            if (it != slots.end() && taken.insert({s.bed.value, s.bedSlot}).second)
-            {
-                s.housing = it->housing;
-                s.comfort = it->comfort;
-                continue;
-            }
             s.bed = {};
             s.housing = HousingKind::None;
             s.comfort = 0;
         }
-        auto next = slots.begin();
+        std::vector<bool> taken(slots.size(), false);
+        const auto give = [&](Settler &s, std::size_t i)
+        {
+            taken[i] = true;
+            s.bed = slots[i].piece;
+            s.bedSlot = slots[i].slot;
+            s.housing = slots[i].housing;
+            s.comfort = slots[i].comfort;
+        };
+        const auto nextFree = [&]()
+        {
+            const auto it = std::find(taken.begin(), taken.end(), false);
+            return static_cast<std::size_t>(it - taken.begin());
+        };
         for (Settler &s : m_settlers)
         {
-            if (s.bed.isValid())
+            Settler *partner = settlerMut(s.partner);
+            if (!partner || s.sex != Sex::Female || s.bed.isValid())
                 continue;
-            while (next != slots.end() && taken.contains({next->piece.value, next->slot}))
-                ++next;
-            if (next == slots.end())
-                break;
-            s.bed = next->piece;
-            s.bedSlot = next->slot;
-            s.housing = next->housing;
-            s.comfort = next->comfort;
-            taken.insert({next->piece.value, next->slot});
+            // Two free places of one piece, the best first.
+            std::size_t pair = slots.size();
+            for (std::size_t i = 0; i + 1 < slots.size() && pair == slots.size(); ++i)
+            {
+                if (!taken[i] && !taken[i + 1] && slots[i].piece == slots[i + 1].piece)
+                    pair = i;
+            }
+            if (pair < slots.size())
+            {
+                give(s, pair);
+                give(*partner, pair + 1);
+                continue;
+            }
+            for (Settler *one : {&s, partner})
+            {
+                if (const std::size_t i = nextFree(); i < slots.size())
+                    give(*one, i);
+            }
+        }
+        for (const bool children : {false, true})
+        {
+            for (Settler &s : m_settlers)
+            {
+                if (s.bed.isValid() || (stage(s) == LifeStage::Child) != children)
+                    continue;
+                const std::size_t i = nextFree();
+                if (i >= slots.size())
+                    break;
+                give(s, i);
+            }
+        }
+    }
+
+    void SettlementSimulation::lifeEvents(const SettlementMap &map, const ConstructionState &construction)
+    {
+        const auto today = static_cast<std::int32_t>(day());
+
+        // Deaths: starvation, and old age (oldAgeMortality).
+        std::vector<std::pair<SettlerId, std::string>> deaths;
+        for (const Settler &s : m_settlers)
+        {
+            const std::uint32_t years = age(s);
+            if (s.starvingDays >= m_config.starveDays)
+            {
+                deaths.emplace_back(s.id, std::format("{} starved to death", s.name));
+                continue;
+            }
+            if (const std::uint32_t perYear = oldAgeMortality(years); perYear > 0 && roll(kRollDeath, s.id.value, 1000 * kDaysPerYear) < perYear)
+                deaths.emplace_back(s.id, std::format("{} died of old age at {}", s.name, years));
+        }
+        for (const auto &[id, text] : deaths)
+        {
+            event(text);
+            removeSettler(id);
+            ++m_today.died;
+        }
+
+        // Someone comes of age.
+        for (const Settler &s : m_settlers)
+        {
+            const std::int64_t days = static_cast<std::int64_t>(today) - s.born;
+            if (days == static_cast<std::int64_t>(kAdultAge * kDaysPerYear))
+                event(std::format("{} came of age", s.name));
+        }
+
+        // Couples: a single adult (16 to 54) finds a single partner of the other sex, the closest in age within 12
+        // years and not close kin.
+        for (Settler &s : m_settlers)
+        {
+            const std::uint32_t years = age(s);
+            if (s.partner.isValid() || s.sex != Sex::Female || years < 16 || years >= kElderAge ||
+                roll(kRollPair, s.id.value, 100) >= m_config.pairChancePercent)
+                continue;
+            Settler *best = nullptr;
+            std::uint32_t bestGap = 13;
+            for (Settler &o : m_settlers)
+            {
+                const std::uint32_t other = age(o);
+                const std::uint32_t gap = other > years ? other - years : years - other;
+                if (o.sex == Sex::Male && !o.partner.isValid() && other >= 16 && other < kElderAge && gap < bestGap && !closeKin(s, o))
+                {
+                    best = &o;
+                    bestGap = gap;
+                }
+            }
+            if (!best)
+                continue;
+            s.partner = best->id;
+            best->partner = s.id;
+            event(std::format("{} and {} became a couple", s.name, best->name));
+        }
+
+        // Births: couples with a private bedroom, food in store and a decent life.
+        const bool fed = foodDays(construction) >= m_config.birthFoodDays;
+        std::vector<SettlerId> mothers;
+        for (const Settler &s : m_settlers)
+        {
+            const std::uint32_t years = age(s);
+            const bool rested = s.lastBirth == 0 || today - s.lastBirth >= static_cast<std::int32_t>(kDaysPerYear);
+            if (fed && s.sex == Sex::Female && s.partner.isValid() && years >= 16 && years <= 44 && rested &&
+                s.housing == HousingKind::Private && s.standard.total >= m_config.birthStandard && m_settlers.size() + mothers.size() < kMaxSettlers &&
+                roll(kRollBirth, s.id.value, 100 * kDaysPerYear) < m_config.birthChancePerYear)
+                mothers.push_back(s.id);
+        }
+        for (const SettlerId id : mothers)
+        {
+            Settler *mother = settlerMut(id);
+            const LocalCoord at = mother->tile;
+            const SettlerId father = mother->partner;
+            mother->lastBirth = today;
+            const std::string names = std::format("{} and {}", mother->name, settler(father) ? settler(father)->name : std::string("?"));
+            Settler &child = spawn(map, at, roll(kRollSex, id.value, 2) == 0 ? Sex::Female : Sex::Male, today);
+            child.mother = id;
+            child.father = father;
+            event(std::format("{} was born to {}", child.name, names));
+            ++m_today.born;
         }
     }
 
@@ -1360,23 +1640,38 @@ namespace olam
             const auto rest = static_cast<std::uint8_t>(std::min<std::uint32_t>(100, (s.sleptInBed * 100 + s.sleptRough * 40) / std::max(slept, night)));
             s.standard = scoreLiving(housingScore(s.housing, s.comfort), food, rest, m_services);
             s.unhappyDays = s.standard.total < m_config.miserableStandard ? static_cast<std::uint8_t>(std::min(255, s.unhappyDays + 1)) : 0;
+            s.starvingDays = meanFood < static_cast<std::uint64_t>(kNeedFull / 20) ? static_cast<std::uint8_t>(std::min(255, s.starvingDays + 1)) : 0;
             s.foodSum = 0;
             s.foodSamples = 0;
             s.sleptInBed = 0;
             s.sleptRough = 0;
         }
 
-        // The most miserable leave, one a day.
+        lifeEvents(map, construction);
+
+        // The most miserable leave, one household a day: with their partner and young children.
         const auto leaving = std::find_if(m_settlers.begin(), m_settlers.end(),
-                                          [&](const Settler &s) { return s.unhappyDays >= m_config.leaveAfterDays; });
+                                          [&](const Settler &s) { return s.unhappyDays >= m_config.leaveAfterDays && stage(s) != LifeStage::Child; });
         if (leaving != m_settlers.end())
         {
-            addPile(leaving->tile, leaving->carrying);
-            event(std::format("{} left the settlement (standard of living {})", leaving->name, leaving->standard.total));
-            m_settlers.erase(leaving);
-            ++m_today.left;
-            reassignJobs();
+            const SettlerId id = leaving->id;
+            const SettlerId partner = leaving->partner;
+            std::vector<SettlerId> going{id};
+            if (partner.isValid())
+                going.push_back(partner);
+            for (const Settler &s : m_settlers)
+            {
+                if (stage(s) == LifeStage::Child && (s.mother == id || s.father == id || (partner.isValid() && (s.mother == partner || s.father == partner))))
+                    going.push_back(s.id);
+            }
+            event(going.size() > 1 ? std::format("{} left the settlement with {} of their family (standard of living {})", leaving->name,
+                                                 going.size() - 1, leaving->standard.total)
+                                   : std::format("{} left the settlement (standard of living {})", leaving->name, leaving->standard.total));
+            for (const SettlerId gone : going)
+                removeSettler(gone);
+            m_today.left += static_cast<std::uint32_t>(going.size());
         }
+        reassignJobs();
 
         // Newcomers, if there are beds, food and a good name.
         const auto population = static_cast<std::uint32_t>(m_settlers.size());
@@ -1385,9 +1680,11 @@ namespace olam
             averageStandard() >= m_config.immigrationStandard)
         {
             const std::uint32_t most = std::min(freeBeds, m_config.maxImmigrantsPerDay);
-            const std::uint32_t count = 1 + roll(kRollImmigrants, population, most);
-            for (std::uint32_t i = 0; i < count; ++i)
-                spawn(map, m_camp);
+            const std::uint32_t room = 1 + roll(kRollImmigrants, population, most);
+            // Households: a couple may bring children.
+            std::uint32_t count = 0;
+            for (std::uint64_t household = 0; count < room; ++household)
+                count += spawnHousehold(map, m_camp, room - count, 1000 + m_tick / kTicksPerDay * 16 + household);
             reassignJobs();
             m_today.arrived += count;
             event(std::format("{} newcomer(s) arrived: free beds, food and a good standard of living", count));
@@ -1452,6 +1749,15 @@ namespace olam
             writer.write(s.standard.services);
             writer.write(s.standard.total);
             writer.write(s.unhappyDays);
+            writer.write(s.sex);
+            writer.write(s.born);
+            writer.write(s.partner);
+            writer.write(s.mother);
+            writer.write(s.father);
+            writer.write(s.lastBirth);
+            writer.write(s.starvingDays);
+            for (const std::uint32_t xp : s.experience)
+                writer.write(xp);
         }
         writer.write(static_cast<std::uint32_t>(m_piles.size()));
         for (const auto &[k, goods] : m_piles)
@@ -1495,7 +1801,7 @@ namespace olam
         reader.read(version);
         if (reader.failed() || magic != kMagic)
             return "not a settlement simulation";
-        if (version != kVersion)
+        if (version < 1 || version > kVersion)
             return "unsupported settlement simulation version " + std::to_string(version);
         SettlementSimulation loaded(0, m_config);
         reader.read(loaded.m_seed);
@@ -1532,11 +1838,30 @@ namespace olam
             reader.read(s.standard.services);
             reader.read(s.standard.total);
             reader.read(s.unhappyDays);
+            if (version >= 2)
+            {
+                reader.read(s.sex);
+                reader.read(s.born);
+                reader.read(s.partner);
+                reader.read(s.mother);
+                reader.read(s.father);
+                reader.read(s.lastBirth);
+                reader.read(s.starvingDays);
+                for (std::uint32_t &xp : s.experience)
+                    reader.read(xp);
+            }
+            else
+            {
+                // Version 1 settlers had no age or sex: single adults of 18 to 39 from their id.
+                Pcg32 rng(deriveSeed(loaded.m_seed, s.id.value));
+                s.sex = rng.nextBounded(2) == 0 ? Sex::Female : Sex::Male;
+                s.born = 1 - static_cast<std::int32_t>((18 + rng.nextBounded(22)) * kDaysPerYear);
+            }
             if (reader.failed())
                 break;
             const bool ascending = loaded.m_settlers.empty() || loaded.m_settlers.back().id < s.id;
             if (!s.id.isValid() || s.id.value >= loaded.m_nextSettlerId || !ascending || s.job >= Job::Count || s.food < 0 ||
-                s.food > kNeedFull || s.rest < 0 || s.rest > kNeedFull)
+                s.food > kNeedFull || s.rest < 0 || s.rest > kNeedFull || s.sex >= Sex::Count)
                 return "corrupt settler";
             loaded.m_settlers.push_back(std::move(s));
         }
@@ -1549,8 +1874,8 @@ namespace olam
             readGoods(reader, goods);
             loaded.m_piles[k] = goods;
         }
-        readLedger(reader, loaded.m_today);
-        readLedger(reader, loaded.m_yesterday);
+        readLedger(reader, loaded.m_today, version);
+        readLedger(reader, loaded.m_yesterday, version);
         reader.read(count);
         for (std::uint32_t i = 0; i < count && !reader.failed(); ++i)
         {
@@ -1565,6 +1890,15 @@ namespace olam
         }
         if (reader.failed())
             return "truncated settlement simulation";
+        // Partners and parents must be settlers of this save (a partner's partner is the settler).
+        for (const Settler &s : loaded.m_settlers)
+        {
+            const Settler *partner = loaded.settler(s.partner);
+            if (s.partner.isValid() && (!partner || partner->partner != s.id))
+                return "corrupt couple";
+            if (s.mother.value >= loaded.m_nextSettlerId || s.father.value >= loaded.m_nextSettlerId)
+                return "corrupt family";
+        }
         *this = std::move(loaded);
         return std::nullopt;
     }

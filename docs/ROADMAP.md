@@ -98,7 +98,8 @@ loaded with vendored stb_image.
   - [x] Loader, sprite table (`LocalArt`, `assets/local_art.txt`, F12 reloads), sprite quads with flat-colour
         fallback, headless camp preview (`olam_generate --local <site> --simulate <days> --png <file>`)
   - [ ] Map the Ninja Adventure pack (CC0) into the table
-- [ ] 5A Population structure (age, sex, households and families, children, births, old-age death, skills)
+- [x] 5A Population structure (12-day years; age, sex, couples, households, children, births, old age and
+      starvation deaths, five skills that grow with work and set its speed, family-aware beds)
 - [ ] 5B Calendar and seasons (seasons of the 48-day year, temperature from the world tile, sowing and harvest
       windows, winter, seasonal foraging, firewood and cold)
 - [ ] 5C Food and cooking (raw foods split, kitchens cook meals, variety in the standard of living, spoilage,

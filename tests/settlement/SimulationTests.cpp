@@ -214,8 +214,23 @@ OLAM_TEST(gatherers_fill_the_stockpiles)
     c->sim.setJobTarget(Job::Forager, 2);
     c->sim.setJobTarget(Job::Quarrier, 1);
     OLAM_CHECK(c->sim.jobCount(Job::Woodcutter) == 2 && c->sim.jobCount(Job::Laborer) == 3);
-    // The oldest laborers take a job; lowering a target sends the newest back.
-    OLAM_CHECK(c->sim.settlers()[0].job == Job::Woodcutter);
+    // The laborers most skilled at a job take it (Phase 5A); lowering a target sends the newest back.
+    const auto woodcutting = [](const Settler &s) { return s.experience[static_cast<std::size_t>(Skill::Woodcutting)]; };
+    std::uint32_t leastWoodcutter = std::numeric_limits<std::uint32_t>::max();
+    SettlerId firstWoodcutter;
+    for (const Settler &s : c->sim.settlers())
+    {
+        if (s.job != Job::Woodcutter)
+            continue;
+        leastWoodcutter = std::min(leastWoodcutter, woodcutting(s));
+        if (!firstWoodcutter.isValid())
+            firstWoodcutter = s.id;
+    }
+    for (const Settler &s : c->sim.settlers())
+    {
+        if (s.job == Job::Laborer && c->sim.stage(s) != LifeStage::Child)
+            OLAM_CHECK(woodcutting(s) <= leastWoodcutter);
+    }
     c->run(10 * kTicksPerHour);
     const GoodAmounts stored = c->stored();
     OLAM_CHECK(stored[Good::Wood] > 0);
@@ -223,7 +238,7 @@ OLAM_TEST(gatherers_fill_the_stockpiles)
     OLAM_CHECK(stored[Good::Stone] + stored[Good::Clay] > 0 || c->sim.today().gathered[Good::Stone] + c->sim.today().gathered[Good::Clay] == 0);
     OLAM_CHECK(c->sim.today().gathered.total() >= stored[Good::Wood] / 2);
     c->sim.setJobTarget(Job::Woodcutter, 1);
-    OLAM_CHECK(c->sim.jobCount(Job::Woodcutter) == 1 && c->sim.settlers()[0].job == Job::Woodcutter);
+    OLAM_CHECK(c->sim.jobCount(Job::Woodcutter) == 1 && c->sim.settler(firstWoodcutter)->job == Job::Woodcutter);
 }
 
 OLAM_TEST(beds_food_and_standing_draw_newcomers_and_misery_drives_settlers_away)

@@ -617,7 +617,7 @@ namespace
         // The player's plan: a shelter at once, then a house, a dormitory, a shed and a workshop.
         const TemplateKind plans[] = {TemplateKind::TemporaryShelter, TemplateKind::SmallHouse, TemplateKind::Dormitory,
                                       TemplateKind::StorageShed, TemplateKind::Workshop};
-        std::printf("day  pop housed beds living |  wood stone  clay thatch  food | gathered food eaten | orders  ms/day\n");
+        std::printf("day  pop kids eld cpl born died housed beds living |  wood stone  clay thatch  food | gathered food eaten | orders  ms/day\n");
         double totalMs = 0.0;
         for (int day = 1; day <= days; ++day)
         {
@@ -630,7 +630,9 @@ namespace
             totalMs += ms;
             const GoodAmounts stock = construction.stockpiles().totalAvailable();
             const DailyLedger &ledger = sim.yesterday();
-            std::printf("%3d %4zu %6u %4u %6u | %5u %5u %5u %6u %5u | %8llu %4u %5u | %6zu %7.0f\n", day, sim.population(), sim.housedCount(),
+            const PopulationCounts people = sim.counts();
+            std::printf("%3d %4zu %4u %3u %3u %4u %4u %6u %4u %6u | %5u %5u %5u %6u %5u | %8llu %4u %5u | %6zu %7.0f\n", day, sim.population(),
+                        people.children, people.elders, people.couples, ledger.born, ledger.died, sim.housedCount(),
                         sim.bedCount(), static_cast<unsigned>(sim.averageStandard()), stock[Good::Wood], stock[Good::Stone], stock[Good::Clay],
                         stock[Good::Thatch], stock[Good::Food], static_cast<unsigned long long>(ledger.gathered.total()),
                         ledger.gathered[Good::Food], ledger.eaten[Good::Food], construction.orderCount(), ms);

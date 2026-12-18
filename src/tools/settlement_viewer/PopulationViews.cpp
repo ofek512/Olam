@@ -17,11 +17,11 @@ namespace olam
         constexpr std::array<std::uint8_t, 4> kWhite{255, 255, 255, 255};
 
         // A settler drawn with art: a shadow, the character standing on its position, its load overhead.
-        void artSettlerQuads(const LocalArt &art, const Settler &s, Vec2 p, float zoom, bool selected, std::vector<StructureQuad> &out)
+        void artSettlerQuads(const LocalArt &art, const Settler &s, Vec2 p, float zoom, bool selected, bool child, std::vector<StructureQuad> &out)
         {
             const int variant = static_cast<int>(s.id.value % static_cast<std::uint32_t>(art.settlerVariants()));
-            // A tile tall (a little more from afar so it stays visible).
-            const float size = std::max(1.0f, 10.0f / std::max(zoom, 0.01f));
+            // A tile tall (a little more from afar so it stays visible); children smaller.
+            const float size = std::max(1.0f, 10.0f / std::max(zoom, 0.01f)) * (child ? 0.7f : 1.0f);
             if (selected)
                 out.push_back({{p.x - size * 0.45f, p.y + size * 0.05f, size * 0.9f, size * 0.3f}, {255, 255, 80, 200}});
             out.push_back({{p.x - size * 0.3f, p.y + size * 0.1f, size * 0.6f, size * 0.18f}, {0, 0, 0, 70}});
@@ -112,7 +112,7 @@ namespace olam
             }
             std::stable_sort(shown.begin(), shown.end(), [](const auto &a, const auto &b) { return a.first.y < b.first.y; });
             for (const auto &[p, s] : shown)
-                artSettlerQuads(*art, *s, p, zoom, s->id == selected, out);
+                artSettlerQuads(*art, *s, p, zoom, s->id == selected, sim.stage(*s) == LifeStage::Child, out);
             return;
         }
         // At least a few pixels, so settlers stay visible from afar.
@@ -122,7 +122,9 @@ namespace olam
             const Vec2 p = settlerPosition(s);
             if (!inside(p, visible))
                 continue;
-            const float body = s.asleep ? size * 0.75f : size;
+            // Children are smaller (Phase 5A).
+            const float grown = sim.stage(s) == LifeStage::Child ? 0.65f : 1.0f;
+            const float body = (s.asleep ? size * 0.75f : size) * grown;
             if (s.id == selected)
             {
                 const float frame = body + std::max(0.2f, 3.0f / std::max(zoom, 0.01f));

@@ -5,6 +5,7 @@
 #include "settlement/Goods.h"
 #include "settlement/RoomFunctions.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -20,10 +21,12 @@ namespace olam
     using SettlerId = StrongId<SettlerTag>;
 
     // Time: the settlement advances in fixed ticks, 20 per real second at normal speed, so a day lasts six real
-    // minutes. Walking and working are faster than "real" time, as in other colony games.
+    // minutes. Walking and working are faster than "real" time, as in other colony games. Phase 5A: a year is 12
+    // days (four seasons of three), so people grow up and age within a game: a year passes in 72 real minutes at
+    // normal speed, 9 at the fastest.
     constexpr std::uint32_t kTicksPerHour = 300;
     constexpr std::uint32_t kTicksPerDay = 24 * kTicksPerHour;
-    constexpr std::uint32_t kDaysPerYear = 48;
+    constexpr std::uint32_t kDaysPerYear = 12;
     // Needs run from 0 (none) to kNeedFull.
     constexpr std::int32_t kNeedFull = 100000;
 
@@ -93,6 +96,53 @@ namespace olam
         std::uint8_t visits = 0;
     };
 
+    // Phase 5A: population structure. Persisted: append only, never reorder.
+    enum class Sex : std::uint8_t
+    {
+        Female,
+        Male,
+        Count,
+    };
+
+    std::string_view toString(Sex sex);
+
+    // Stages of life by age: children do not work; elders work more slowly.
+    enum class LifeStage : std::uint8_t
+    {
+        Child,
+        Adult,
+        Elder,
+    };
+
+    constexpr std::uint32_t kAdultAge = 15;
+    constexpr std::uint32_t kElderAge = 55;
+
+    std::string_view toString(LifeStage stage);
+
+    // What settlers get better at by working (Phase 5A). Persisted: append only, never reorder.
+    enum class Skill : std::uint8_t
+    {
+        Building,
+        Woodcutting,
+        Foraging,
+        Quarrying,
+        Farming,
+        Count,
+    };
+
+    constexpr std::size_t kSkillCount = static_cast<std::size_t>(Skill::Count);
+    std::string_view toString(Skill skill);
+    // The skill a job practises (Laborers and Haulers have none: Skill::Count).
+    Skill jobSkill(Job job);
+    // The skill a task practises, or Skill::Count.
+    Skill taskSkill(TaskKind kind);
+
+    // Skill level 0..100 from experience (ticks of work): half way after kSkillHalfTicks, approaching 100 slowly.
+    constexpr std::uint32_t kSkillHalfTicks = 50000;
+    std::uint8_t skillLevel(std::uint32_t experience);
+    // Work speed in percent (80 unskilled .. 120 master; elders three quarters of that).
+    std::uint32_t workSpeed(std::uint8_t level, LifeStage stage);
+
     // Standard of living (Phase 4F), each part 0..100. It will later feed into needs for goods and wealth (Victoria 3);
     // for now housing, food, sleep and the services of working rooms.
     struct LivingStandard
@@ -143,8 +193,31 @@ namespace olam
         // Tick before which an idle settler does not look for work again.
         std::uint64_t idleUntil = 0;
 
+        // Phase 5A: who they are. `born` is the simulation day of birth (founders were born before day 1).
+        Sex sex = Sex::Female;
+        std::int32_t born = 1;
+        SettlerId partner;
+        SettlerId mother;
+        SettlerId father;
+        // Day of a mother's last child (0: none).
+        std::int32_t lastBirth = 0;
+        // Consecutive days spent starving; settlers die after a few.
+        std::uint8_t starvingDays = 0;
+        // Ticks of work per skill.
+        std::array<std::uint32_t, kSkillCount> experience{};
+
         bool walking() const { return pathIndex < path.size(); }
+        std::uint8_t skill(Skill s) const { return skillLevel(experience[static_cast<std::size_t>(s)]); }
     };
+
+    // Age in whole years on simulation day `today`.
+    std::uint32_t ageYears(const Settler &settler, std::uint32_t today);
+    LifeStage lifeStage(std::uint32_t age);
+    inline LifeStage lifeStage(const Settler &settler, std::uint32_t today) { return lifeStage(ageYears(settler, today)); }
+    // Chance of dying of old age within a year, per thousand: none before 50, then (age - 50)^2 / 900, certain at 80.
+    std::uint32_t oldAgeMortality(std::uint32_t age);
+    // Parent and child, or children of the same mother or father.
+    bool closeKin(const Settler &a, const Settler &b);
 
     // A deterministic name from a number (syllables, no external data).
     std::string settlerName(std::uint64_t value);

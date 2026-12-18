@@ -678,6 +678,12 @@ namespace olam
             ey += line();
             ui.text({ex, ey}, std::format("Living standard {}   beds {}   arrived {}  left {}", sim.averageStandard(), sim.bedCount(),
                                           ledger.arrived, ledger.left));
+            ey += line();
+            // Phase 5A: the people.
+            const PopulationCounts people = sim.counts();
+            ui.text({ex, ey}, std::format("Year {}  {} adults, {} children, {} elders, {} couples   born {}  died {}",
+                                          (sim.day() - 1) / kDaysPerYear + 1, people.adults, people.children, people.elders, people.couples,
+                                          ledger.born, ledger.died));
             ey += line() * 1.5f;
             const auto &events = sim.events();
             for (std::size_t i = events.size() > 4 ? events.size() - 4 : 0; i < events.size(); ++i)
@@ -722,15 +728,36 @@ namespace olam
             const Settler *s = model.sim ? model.sim->settler(model.settler) : nullptr;
             if (!s)
                 return;
-            const float h = kPad * 2.0f + line() * 7.0f;
+            const SettlementSimulation &sim = *model.sim;
+            const float h = kPad * 2.0f + line() * 11.0f;
             const Rect r = sideRect(ui, stack, h);
             ui.panel(r);
             if (closeButton(ui, r))
                 out.push_back(command(HudAction::CloseSelection));
             const float x = r.x + kPad;
             float y = r.y + kPad;
+            const LifeStage stage = sim.stage(*s);
             ui.fill({x, y + 2.0f, 14.0f, 14.0f}, jobColor(s->job));
-            ui.text({x + 22.0f, y}, std::format("{}, {}", s->name, toString(s->job)));
+            ui.text({x + 22.0f, y}, std::format("{}, {}", s->name, stage == LifeStage::Child ? std::string_view("child") : toString(s->job)));
+            y += line();
+            // Phase 5A: who they are.
+            ui.text({x, y}, std::format("{}{}, {} years", stage == LifeStage::Elder ? "Elder, " : "", toString(s->sex), sim.age(*s)));
+            y += line();
+            const auto nameOf = [&](SettlerId id) { const Settler *o = sim.settler(id); return o ? o->name : std::string("(gone)"); };
+            std::string family;
+            if (s->partner.isValid())
+                family = "Partner " + nameOf(s->partner);
+            if (s->mother.isValid() || s->father.isValid())
+                family += std::string(family.empty() ? "" : "   ") + "Parents " + nameOf(s->mother) + " & " + nameOf(s->father);
+            const std::vector<SettlerId> kids = sim.children(s->id);
+            if (!kids.empty())
+                family += std::string(family.empty() ? "" : "   ") + std::format("{} child(ren)", kids.size());
+            ui.text({x, y}, family.empty() ? std::string("No family here") : family, UiContext::kDim);
+            y += line();
+            std::string skills = "Skills";
+            for (std::size_t k = 0; k < kSkillCount; ++k)
+                skills += std::format(" {} {}", toString(static_cast<Skill>(k)).substr(0, 5), s->skill(static_cast<Skill>(k)));
+            ui.text({x, y}, skills, UiContext::kDim);
             y += line();
             std::string doing = std::string(toString(s->task.kind));
             if (s->walking())
@@ -754,7 +781,12 @@ namespace olam
             ui.text({x, y}, std::format("housing {}  food {}  rest {}  services +{}", l.housing, l.food, l.rest, l.services), UiContext::kDim);
             y += line();
             if (s->unhappyDays > 0)
+            {
                 ui.text({x, y}, std::format("Miserable for {} day(s): may leave", s->unhappyDays), UiContext::kWarning);
+                y += line();
+            }
+            if (s->starvingDays > 0)
+                ui.text({x, y}, std::format("Starving for {} day(s)", s->starvingDays), UiContext::kWarning);
         }
 
     } // namespace

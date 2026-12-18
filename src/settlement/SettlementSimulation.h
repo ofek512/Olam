@@ -61,6 +61,16 @@ namespace olam
         // Settlers below this standard for `leaveAfterDays` days leave.
         std::uint8_t miserableStandard = 25;
         std::uint8_t leaveAfterDays = 3;
+        // Phase 5A: families. Each day a single adult finds a partner with this chance (percent, of similar age and
+        // not close kin).
+        std::uint32_t pairChancePercent = 15;
+        // A couple has a child with this chance a year when the mother (16 to 44) has a private bedroom, food lasts
+        // `birthFoodDays` and her standard of living reaches `birthStandard`; at most one child a year.
+        std::uint32_t birthChancePerYear = 35;
+        std::uint32_t birthFoodDays = 5;
+        std::uint8_t birthStandard = 40;
+        // Settlers starving (fed below 5 % on average) this many days in a row die.
+        std::uint8_t starveDays = 3;
     };
 
     // The crop of a field (Phase 4D): sown, growing for SimulationConfig::growDays, harvested, sown again.
@@ -91,10 +101,22 @@ namespace olam
         GoodAmounts built;
         std::uint32_t arrived = 0;
         std::uint32_t left = 0;
+        // Phase 5A.
+        std::uint32_t born = 0;
+        std::uint32_t died = 0;
+    };
+
+    // Settlers by stage of life.
+    struct PopulationCounts
+    {
+        std::uint32_t children = 0;
+        std::uint32_t adults = 0;
+        std::uint32_t elders = 0;
+        std::uint32_t couples = 0;
     };
 
     // The local settlement's people and their daily life: a fixed-tick simulation over the map, its natural resources
-    // and the construction state (Phase 4C-4F). Settlers walk (A*), sleep, eat from the stockpiles, haul materials and
+    // and the construction state (Phase 4C-4F). Phase 5A: settlers age, pair up, have children and die. Settlers walk (A*), sleep, eat from the stockpiles, haul materials and
     // build the player's blueprints, gather wood, food, thatch, stone and clay, and judge their standard of living,
     // which draws newcomers or drives settlers away. Deterministic: settlers act in id order and every random choice
     // hashes the seed, the tick and the settler, so there is no generator state to save.
@@ -105,7 +127,8 @@ namespace olam
 
         const SimulationConfig &config() const { return m_config; }
 
-        // The founding settlers, around the camp at `center` (also where newcomers arrive and the homeless sleep).
+        // The founding settlers, around the camp at `center` (also where newcomers arrive and the homeless sleep):
+        // households of couples (some with children) and single adults.
         void spawnSettlers(const SettlementMap &map, LocalCoord center, std::uint32_t count);
         LocalCoord campCenter() const { return m_camp; }
 
@@ -121,6 +144,12 @@ namespace olam
         std::span<const Settler> settlers() const { return m_settlers; }
         const Settler *settler(SettlerId id) const;
         std::size_t population() const { return m_settlers.size(); }
+        // Phase 5A: age and stage of life today, and the settlement's make-up.
+        std::uint32_t age(const Settler &settler) const { return ageYears(settler, day()); }
+        LifeStage stage(const Settler &settler) const { return lifeStage(settler, day()); }
+        PopulationCounts counts() const;
+        // A settler's living children.
+        std::vector<SettlerId> children(SettlerId parent) const;
 
         // Specialists wanted per job; the other settlers are laborers. Lowest ids are assigned first.
         void setJobTarget(Job job, std::uint32_t count);
@@ -156,7 +185,18 @@ namespace olam
         std::optional<std::string> deserialize(std::span<const std::uint8_t> bytes);
 
     private:
-        Settler &spawn(const SettlementMap &map, LocalCoord near);
+        Settler *settlerMut(SettlerId id);
+        Settler &spawn(const SettlementMap &map, LocalCoord near, Sex sex, std::int32_t born);
+        // A household of at most `room` people arriving near `near` (a single adult, or a couple with children);
+        // returns how many came. `salt` varies the rolls.
+        std::uint32_t spawnHousehold(const SettlementMap &map, LocalCoord near, std::uint32_t room, std::uint64_t salt);
+        // Removes a settler (death or leaving): drops what they carry and widows the partner.
+        void removeSettler(SettlerId id);
+        // Dawn, Phase 5A: deaths, couples and births.
+        void lifeEvents(const SettlementMap &map, const ConstructionState &construction);
+        // Work ticks for `baseTicks` at the settler's skill, and practising it.
+        std::uint32_t workTicks(const Settler &settler, Skill skill, std::uint32_t baseTicks) const;
+        static void practise(Settler &settler, Skill skill, std::uint32_t ticks);
         void act(const SettlementMap &map, ResourceState &resources, ConstructionState &construction, Settler &settler);
         void updateNeeds(Settler &settler);
         // Advances along the path; returns whether the settler is still walking.

@@ -54,6 +54,118 @@ namespace olam
         return "";
     }
 
+    std::string_view toString(Sex sex) { return sex == Sex::Male ? "male" : "female"; }
+
+    std::string_view toString(LifeStage stage)
+    {
+        switch (stage)
+        {
+        case LifeStage::Child:
+            return "child";
+        case LifeStage::Adult:
+            return "adult";
+        case LifeStage::Elder:
+            return "elder";
+        }
+        return "?";
+    }
+
+    std::string_view toString(Skill skill)
+    {
+        switch (skill)
+        {
+        case Skill::Building:
+            return "Building";
+        case Skill::Woodcutting:
+            return "Woodcutting";
+        case Skill::Foraging:
+            return "Foraging";
+        case Skill::Quarrying:
+            return "Quarrying";
+        case Skill::Farming:
+            return "Farming";
+        case Skill::Count:
+            break;
+        }
+        return "?";
+    }
+
+    Skill jobSkill(Job job)
+    {
+        switch (job)
+        {
+        case Job::Builder:
+            return Skill::Building;
+        case Job::Woodcutter:
+            return Skill::Woodcutting;
+        case Job::Forager:
+            return Skill::Foraging;
+        case Job::Quarrier:
+            return Skill::Quarrying;
+        case Job::Farmer:
+            return Skill::Farming;
+        default:
+            return Skill::Count;
+        }
+    }
+
+    Skill taskSkill(TaskKind kind)
+    {
+        switch (kind)
+        {
+        case TaskKind::Build:
+        case TaskKind::Roof:
+            return Skill::Building;
+        case TaskKind::Fell:
+            return Skill::Woodcutting;
+        case TaskKind::Forage:
+            return Skill::Foraging;
+        case TaskKind::Quarry:
+            return Skill::Quarrying;
+        case TaskKind::Farm:
+            return Skill::Farming;
+        default:
+            return Skill::Count;
+        }
+    }
+
+    std::uint8_t skillLevel(std::uint32_t experience)
+    {
+        const std::uint64_t xp = experience;
+        return static_cast<std::uint8_t>(xp * 100 / (xp + kSkillHalfTicks));
+    }
+
+    std::uint32_t workSpeed(std::uint8_t level, LifeStage stage)
+    {
+        const std::uint32_t speed = 80 + std::min<std::uint32_t>(level, 100) * 40 / 100;
+        return stage == LifeStage::Elder ? speed * 3 / 4 : speed;
+    }
+
+    std::uint32_t ageYears(const Settler &settler, std::uint32_t today)
+    {
+        const std::int64_t days = static_cast<std::int64_t>(today) - settler.born;
+        return days > 0 ? static_cast<std::uint32_t>(days / kDaysPerYear) : 0;
+    }
+
+    LifeStage lifeStage(std::uint32_t age)
+    {
+        if (age < kAdultAge)
+            return LifeStage::Child;
+        return age >= kElderAge ? LifeStage::Elder : LifeStage::Adult;
+    }
+
+    std::uint32_t oldAgeMortality(std::uint32_t age)
+    {
+        return age < 50 ? 0 : std::min<std::uint32_t>(1000, (age - 50) * (age - 50) * 1000 / 900);
+    }
+
+    bool closeKin(const Settler &a, const Settler &b)
+    {
+        const auto parentOf = [](const Settler &parent, const Settler &child) { return child.mother == parent.id || child.father == parent.id; };
+        const bool siblings = (a.mother.isValid() && a.mother == b.mother) || (a.father.isValid() && a.father == b.father);
+        return parentOf(a, b) || parentOf(b, a) || siblings;
+    }
+
     std::string_view toString(TaskKind kind)
     {
         switch (kind)
