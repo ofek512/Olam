@@ -1,0 +1,2 @@
+# Olam local-map art table (Phase 5V). Format and keys: assets/README.md.
+# <key>                      <png relative to assets/>                      x    y    w    h   [frames n dx dy]

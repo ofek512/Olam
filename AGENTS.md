@@ -65,7 +65,9 @@ ctest --test-dir build -C Debug --output-on-failure
 # Local map Ctrl+S saves the settlement (and world) to saves\<seed>_<x>_<y>.olamsettlement, Ctrl+L reloads it
 # Settlers: Space pause, - / = speed, LMB a settler for their panel; People (bottom bar) sets job targets
 # Confirmed blueprints (Enter) are hauled and built by the settlers; Structure menu > Field lays out a farm field
+# Art (5V): assets\local_art.txt maps sprites from CC0 packs (assets\README.md); F12 on the local map reloads it
 .\build\Release\olam_generate.exe --seed 12345 --size 1024x512 --local forest --simulate 20   # headless play-through
+# add --png build\camp.png to the play-through to render the camp at the end as the game draws it
 .\build\Release\olam_generate.exe --seed 12345 --size 2048x2048 --local river --png build\local.png
 # --local <x,y | river|coast|lake|forest|plain|mountain|dry>, --local-crop <x>,<y> for a full-res 768^2 crop
 ```

@@ -74,6 +74,18 @@ namespace olam
         shutdown();
     }
 
+    void Application::loadArt()
+    {
+        const std::filesystem::path table = defaultArtTable();
+        std::vector<std::string> problems;
+        LocalArt art = LocalArt::load(table, problems);
+        for (const std::string &problem : problems)
+            logging::warn(LogCategory::Render, "Art: {}", problem);
+        logging::info(LogCategory::Render, "Art: {} entries from '{}', {} settler looks, atlas {} x {}", art.entryCount(),
+                      table.string(), art.settlerVariants(), art.atlas().width, art.atlas().height);
+        m_settlementRenderer->setArt(std::move(art));
+    }
+
     bool Application::initialize()
     {
         logging::info(LogCategory::Core, "Initializing Olam");
@@ -84,6 +96,7 @@ namespace olam
         m_renderer = std::make_unique<Renderer>(m_platform.renderer());
         m_worldRenderer = std::make_unique<WorldDebugRenderer>();
         m_settlementRenderer = std::make_unique<SettlementDebugRenderer>();
+        loadArt();
 
         if (m_config.loadPath && !loadWorldFile(*m_config.loadPath))
             logging::warn(LogCategory::Core, "Generating a new world instead");
@@ -446,6 +459,9 @@ namespace olam
             setSpeed(std::min<std::uint32_t>(8, m_speed * 2));
         if (ctrl && m_input.wasPressed(Key::L))
             loadSettlement();
+        // Phase 5V: F12 reloads the art table and its images.
+        if (m_input.wasPressed(Key::F12))
+            loadArt();
 
         // Founding: the settlers wait for the player to choose the camp site before anything is built.
         if (!m_camp.established)
@@ -1098,22 +1114,22 @@ namespace olam
             {
                 // Fields lie on the ground, under everything built.
                 std::vector<StructureQuad> fields;
-                collectFieldQuads(m_construction, m_sim, m_localCamera.visibleWorldRect(), fields);
-                SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, fields);
+                collectFieldQuads(m_construction, m_sim, m_localCamera.visibleWorldRect(), fields, &m_settlementRenderer->art());
+                m_settlementRenderer->drawQuads(*m_renderer, m_localCamera, fields);
             }
             m_settlementRenderer->drawStructures(*m_renderer, m_localCamera, m_construction, m_roomOverlay);
             {
                 // Phase 4C: goods on the ground, the settlers, then the night over everything on the map.
                 const Rect visible = m_localCamera.visibleWorldRect();
                 std::vector<StructureQuad> quads;
-                collectPileQuads(m_sim, visible, quads);
-                SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, quads);
-                collectSettlerQuads(m_sim, visible, m_localCamera.zoom(), m_selectedSettler, quads);
-                SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, quads);
+                collectPileQuads(m_sim, visible, quads, &m_settlementRenderer->art());
+                m_settlementRenderer->drawQuads(*m_renderer, m_localCamera, quads);
+                collectSettlerQuads(m_sim, visible, m_localCamera.zoom(), m_selectedSettler, quads, &m_settlementRenderer->art());
+                m_settlementRenderer->drawQuads(*m_renderer, m_localCamera, quads);
                 if (const std::uint8_t dark = m_camp.established ? nightAlpha(m_sim.minuteOfDay()) : 0; dark > 0)
                 {
                     quads.assign(1, {visible, {10, 14, 40, dark}});
-                    SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, quads);
+                    m_settlementRenderer->drawQuads(*m_renderer, m_localCamera, quads);
                 }
             }
             const Vec2 mouseMap = localMouse();
@@ -1122,13 +1138,13 @@ namespace olam
                 const LocalCoord center{static_cast<std::int32_t>(std::floor(mouseMap.x)), static_cast<std::int32_t>(std::floor(mouseMap.y))};
                 std::vector<StructureQuad> quads;
                 collectCampPreviewQuads(center, checkCampSite(*m_settlement, m_resourceState, m_construction, center), quads);
-                SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, quads);
+                m_settlementRenderer->drawQuads(*m_renderer, m_localCamera, quads);
             }
             if (m_buildMode)
             {
                 std::vector<StructureQuad> quads;
                 collectOrderQuads(m_construction, m_selectedOrder, m_localCamera.zoom(), quads);
-                SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, quads);
+                m_settlementRenderer->drawQuads(*m_renderer, m_localCamera, quads);
                 const PlacementOptions options = buildOptions();
                 const auto items = m_buildTool.preview(*m_settlement, m_resourceState, m_construction, mouseMap, options);
                 collectPreviewQuads(items, m_buildTool, m_localCamera.zoom(), options, quads);
@@ -1140,7 +1156,7 @@ namespace olam
                     quads.push_back({{static_cast<float>(corner.x) - size * 0.5f, static_cast<float>(corner.y) - size * 0.5f, size, size},
                                      {255, 255, 255, 200}});
                 }
-                SettlementDebugRenderer::drawQuads(*m_renderer, m_localCamera, quads);
+                m_settlementRenderer->drawQuads(*m_renderer, m_localCamera, quads);
             }
             if (contains(*m_settlement, mouseMap) && m_localCamera.zoom() >= kTileHighlightMinZoom)
             {

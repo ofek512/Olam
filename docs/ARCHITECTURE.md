@@ -43,6 +43,11 @@ olam_worldgen + olam_settlement_views ──> olam_generate (src/tools/generate,
 - `olam_settlement_views`: SDL-free local map colouring, tile inspector, procedural sprite atlas and visible-sprite
   collection (viewer and headless PNG output), construction tools and drawing, and the settlement HUD.
 - `olam_settlement_viewer`: SDL renderer for local maps.
+- Art (Phase 5V): `core/image` decodes PNGs with vendored stb_image (`third_party/stb`, MIT / public domain).
+  `LocalArt` (in `olam_settlement_views`) reads the data-driven sprite table `assets/local_art.txt`, which maps keys
+  such as `floor.wood_plank` or `settler.0.walk.east` to areas of CC0 PNG files, and packs them into one atlas.
+  Structure, field, pile and settler quads take an optional sprite from it and fall back to flat colours. The
+  simulation never sees sprites. Asset rules are in [assets/README.md](../assets/README.md).
 - `Olam`: composes systems; contains no world logic.
 - `olam_generate`: headless generation (`--seed`, `--size`, `--save`, `--png`, `--local`) printing per-pass timings,
   stats and the world hash; used for profiling and on machines without a display.

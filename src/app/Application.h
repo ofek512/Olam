@@ -81,6 +81,8 @@ namespace olam
         void updateCamera(double deltaTime);
         bool generateWorld(std::uint64_t seed);
         bool loadWorldFile(const std::filesystem::path &path);
+        // Loads (or reloads) the local-map art table (Phase 5V).
+        void loadArt();
         void saveCurrentWorld();
         void onWorldChanged();
         void selectView(WorldView view);

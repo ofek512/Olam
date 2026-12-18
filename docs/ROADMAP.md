@@ -86,9 +86,30 @@ Short status checklist. Full vision and rationale: [agent.MD](../agent.MD).
 - [x] 4E Immigration and growth (newcomers for free beds, food and standard; miserable settlers leave)
 - [x] 4F Standard of living V0 (housing, food, rest, room services)
 
-## Phase 5 — Deepen local gameplay
+## Phase 5 — Deepen local gameplay (= Milestone 4: production economy)
 
-- [ ] 5A Population structure
+Decisions: light settlers (age, sex, family, a few skills); seasons with real winter pressure; technology advances
+Stone → Bronze → Iron by discovery (doing things unlocks the next step, so geography gates progress); wild game
+for hunting, no livestock yet; death by old age, hunger, cold, sickness and work injuries; art from CC0 packs
+loaded with vendored stb_image.
+
+- [ ] 5V Art pass (stb_image, `assets/` with per-asset licence metadata, data-driven sprite table; settlers,
+      walls, doors, floors, roofs, furniture, stockpiles, fields)
+  - [x] Loader, sprite table (`LocalArt`, `assets/local_art.txt`, F12 reloads), sprite quads with flat-colour
+        fallback, headless camp preview (`olam_generate --local <site> --simulate <days> --png <file>`)
+  - [ ] Map the Ninja Adventure pack (CC0) into the table
+- [ ] 5A Population structure (age, sex, households and families, children, births, old-age death, skills)
+- [ ] 5B Calendar and seasons (seasons of the 48-day year, temperature from the world tile, sowing and harvest
+      windows, winter, seasonal foraging, firewood and cold)
+- [ ] 5C Food and cooking (raw foods split, kitchens cook meals, variety in the standard of living, spoilage,
+      winter stores)
+- [ ] 5D Hunting and wild game (roaming animals, hunters, meat and hides)
+- [ ] 5E Health and death (sickness, work injuries, infirmary and herbs, graves)
+- [ ] 5F Crafting and stone-age tools (working workshops: tools, planks, firewood, clothing; tools speed work and
+      wear out)
+- [ ] 5G Discovery and technology (settlement knowledge, discoveries by doing, kiln: bricks and pottery)
+- [ ] 5H Bronze (copper and tin mining, smelting, bronze tools; no local tin, no bronze until trade)
+- [ ] 5I Iron (ore and bog iron, bloomery, iron tools)
 
 ## Phase 6 — Civilization foundations (= Milestone 2)
 

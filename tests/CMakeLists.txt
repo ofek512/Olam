@@ -15,6 +15,7 @@ olam_add_test_executable(olam_core_tests
     core/RandomTests.cpp
     core/NoiseTests.cpp
     core/SerializationTests.cpp
+    core/ImageTests.cpp
     render/CameraTests.cpp
 )
 target_link_libraries(olam_core_tests PRIVATE olam_core)
@@ -52,5 +53,6 @@ olam_add_test_executable(olam_settlement_tests
     settlement/RenovationTests.cpp
     settlement/FoundingCampTests.cpp
     settlement/SimulationTests.cpp
+    settlement/LocalArtTests.cpp
 )
 target_link_libraries(olam_settlement_tests PRIVATE olam_settlement_views olam_worldgen)

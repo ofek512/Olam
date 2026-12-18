@@ -1,6 +1,6 @@
 // Headless world generation: olam_generate [--seed <n|text>] [--size <W>x<H>] [--save <file>]
 //                                          [--landmass-survey <count>] [--mineral-survey <worlds> [--survey-sites <n>]]
-//                                          [--local <site> [--simulate <days>]]
+//                                          [--local <site> [--simulate <days> [--png <file>]]]
 // Logs per-pass timings and world statistics; useful for profiling and on machines without a display.
 
 #include "core/logging/Log.h"
@@ -14,8 +14,10 @@
 #include "settlement/Templates.h"
 #include "tools/generate/PngWriter.h"
 #include "tools/settlement_viewer/ConstructionViews.h"
+#include "tools/settlement_viewer/LocalArt.h"
 #include "tools/settlement_viewer/LocalSprites.h"
 #include "tools/settlement_viewer/LocalViews.h"
+#include "tools/settlement_viewer/PopulationViews.h"
 #include "world/WorldHash.h"
 #include "world/WorldIO.h"
 #include "world/queries/HydrologyQueries.h"
@@ -38,6 +40,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -291,11 +294,57 @@ namespace
 
     // CPU version of the viewer's Terrain view at `zoom` (px per tile) around `centre`: base texture or overview,
     // then the zoom-dependent sprites with tint and alpha (nearest sampling). For checking the look headless.
-    std::vector<std::uint8_t> renderLocalPreview(const olam::SettlementMap &map, olam::Vec2 centre, float zoom, int w, int h)
+    // Alpha-blends tinted sprites of `atlas` (quads in tiles of `visible`) into `rgb` (w x h, 0..255 floats).
+    template <typename Quad, typename Sample>
+    void blendQuads(std::vector<float> &rgb, int w, int h, const olam::Rect &visible, float zoom, const std::vector<Quad> &quads,
+                    const olam::LocalSpriteAtlas &atlas, Sample sample)
+    {
+        using namespace olam;
+        for (const Quad &q : quads)
+        {
+            const auto [rect, sprite, uv0, uv1, tint] = sample(q);
+            const SpriteRect &r = atlas.rects[static_cast<std::size_t>(sprite)];
+            const float sx0 = (rect.x - visible.x) * zoom;
+            const float sy0 = (rect.y - visible.y) * zoom;
+            const int x0 = std::max(0, static_cast<int>(std::floor(sx0)));
+            const int y0 = std::max(0, static_cast<int>(std::floor(sy0)));
+            const int x1 = std::min(w, static_cast<int>(std::ceil(sx0 + rect.w * zoom)));
+            const int y1 = std::min(h, static_cast<int>(std::ceil(sy0 + rect.h * zoom)));
+            for (int py = y0; py < y1; ++py)
+            {
+                for (int px = x0; px < x1; ++px)
+                {
+                    const float u = (static_cast<float>(px) + 0.5f - sx0) / (rect.w * zoom);
+                    const float v = (static_cast<float>(py) + 0.5f - sy0) / (rect.h * zoom);
+                    if (u < 0.0f || v < 0.0f || u >= 1.0f || v >= 1.0f)
+                        continue;
+                    const float su = uv0.x + (uv1.x - uv0.x) * u;
+                    const float sv = uv0.y + (uv1.y - uv0.y) * v;
+                    const int ax = r.x + std::clamp(static_cast<int>(su * static_cast<float>(r.w)), 0, r.w - 1);
+                    const int ay = r.y + std::clamp(static_cast<int>(sv * static_cast<float>(r.h)), 0, r.h - 1);
+                    const std::size_t a = (static_cast<std::size_t>(ay) * static_cast<std::size_t>(atlas.width) + static_cast<std::size_t>(ax)) * 4;
+                    const float alpha = static_cast<float>(atlas.rgba[a + 3]) / 255.0f * tint[3];
+                    if (alpha <= 0.0f)
+                        continue;
+                    const std::size_t target = (static_cast<std::size_t>(py) * static_cast<std::size_t>(w) + static_cast<std::size_t>(px)) * 3;
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        const float color = static_cast<float>(atlas.rgba[a + static_cast<std::size_t>(c)]) * tint[static_cast<std::size_t>(c)];
+                        float &out = rgb[target + static_cast<std::size_t>(c)];
+                        out += (color - out) * alpha;
+                    }
+                }
+            }
+        }
+    }
+
+    // The Terrain view as the viewer draws it at `zoom` around `centre` (nature only), as RGB 0..255 floats.
+    std::vector<float> renderLocalTerrain(const olam::SettlementMap &map, olam::Vec2 centre, float zoom, int w, int h,
+                                          const olam::ResourceState *state = nullptr)
     {
         using namespace olam;
         std::vector<std::uint8_t> base(map.tileCount() * 4);
-        colorizeLocalView(map, LocalView::Terrain, true, base);
+        colorizeLocalView(map, LocalView::Terrain, true, base, state);
         const std::vector<std::uint8_t> overview = downsampleRgba(base, map.width(), map.height(), kOverviewFactor);
         const bool far = zoom < kOverviewBelowZoom;
         const Rect visible{centre.x - static_cast<float>(w) * 0.5f / zoom, centre.y - static_cast<float>(h) * 0.5f / zoom,
@@ -333,47 +382,58 @@ namespace
         const LocalSpriteAtlas atlas = buildLocalSpriteAtlas();
         std::vector<LocalSpriteInstance> sprites;
         const auto start = std::chrono::steady_clock::now();
-        collectLocalSprites(map, visible, zoom, true, sprites);
+        collectLocalSprites(map, visible, zoom, true, sprites, state);
         logging::info(LogCategory::WorldGen, "Preview zoom {:.2f}: {} sprites collected in {:.2f} ms", zoom, sprites.size(),
                       millisecondsSince(start));
-        for (const LocalSpriteInstance &s : sprites)
-        {
-            const SpriteRect &r = atlas.rects[s.sprite];
-            const float sx0 = (s.x - visible.x) * zoom;
-            const float sy0 = (s.y - visible.y) * zoom;
-            const int x0 = std::max(0, static_cast<int>(std::floor(sx0)));
-            const int y0 = std::max(0, static_cast<int>(std::floor(sy0)));
-            const int x1 = std::min(w, static_cast<int>(std::ceil(sx0 + s.w * zoom)));
-            const int y1 = std::min(h, static_cast<int>(std::ceil(sy0 + s.h * zoom)));
-            for (int py = y0; py < y1; ++py)
-            {
-                for (int px = x0; px < x1; ++px)
-                {
-                    const float u = (static_cast<float>(px) + 0.5f - sx0) / (s.w * zoom);
-                    const float v = (static_cast<float>(py) + 0.5f - sy0) / (s.h * zoom);
-                    if (u < 0.0f || v < 0.0f || u >= 1.0f || v >= 1.0f)
-                        continue;
-                    const int ax = r.x + std::min(r.w - 1, static_cast<int>((s.mirrored ? 1.0f - u : u) * static_cast<float>(r.w)));
-                    const int ay = r.y + std::min(r.h - 1, static_cast<int>((s.flipped ? 1.0f - v : v) * static_cast<float>(r.h)));
-                    const std::size_t a = (static_cast<std::size_t>(ay) * static_cast<std::size_t>(atlas.width) + static_cast<std::size_t>(ax)) * 4;
-                    const float alpha = static_cast<float>(atlas.rgba[a + 3]) / 255.0f * s.a;
-                    if (alpha <= 0.0f)
-                        continue;
-                    const float tint[3] = {s.r, s.g, s.b};
-                    const std::size_t target = (static_cast<std::size_t>(py) * static_cast<std::size_t>(w) + static_cast<std::size_t>(px)) * 3;
-                    for (int c = 0; c < 3; ++c)
-                    {
-                        const float color = static_cast<float>(atlas.rgba[a + static_cast<std::size_t>(c)]) * tint[c];
-                        float &out = rgb[target + static_cast<std::size_t>(c)];
-                        out += (color - out) * alpha;
-                    }
-                }
-            }
-        }
+        blendQuads(rgb, w, h, visible, zoom, sprites, atlas,
+                   [](const LocalSpriteInstance &q)
+                   {
+                       return std::tuple{Rect{q.x, q.y, q.w, q.h}, static_cast<int>(q.sprite), Vec2{q.mirrored ? 1.0f : 0.0f, q.flipped ? 1.0f : 0.0f},
+                                         Vec2{q.mirrored ? 0.0f : 1.0f, q.flipped ? 0.0f : 1.0f}, std::array<float, 4>{q.r, q.g, q.b, q.a}};
+                   });
+        return rgb;
+    }
+
+    std::vector<std::uint8_t> toBytes(const std::vector<float> &rgb)
+    {
         std::vector<std::uint8_t> bytes(rgb.size());
         for (std::size_t i = 0; i < rgb.size(); ++i)
             bytes[i] = static_cast<std::uint8_t>(std::clamp(rgb[i], 0.0f, 255.0f));
         return bytes;
+    }
+
+    std::vector<std::uint8_t> renderLocalPreview(const olam::SettlementMap &map, olam::Vec2 centre, float zoom, int w, int h)
+    {
+        return toBytes(renderLocalTerrain(map, centre, zoom, w, h));
+    }
+
+    // A settlement as the viewer draws it (Phase 5V): terrain, fields, structures, ground piles and settlers, with the
+    // art table's sprites where it has them.
+    std::vector<std::uint8_t> renderSettlementPreview(const olam::SettlementMap &map, const olam::ResourceState &resources,
+                                                      const olam::ConstructionState &construction, const olam::SettlementSimulation &sim,
+                                                      const olam::LocalArt &art, olam::Vec2 centre, float zoom, int w, int h)
+    {
+        using namespace olam;
+        std::vector<float> rgb = renderLocalTerrain(map, centre, zoom, w, h, &resources);
+        const Rect visible{centre.x - static_cast<float>(w) * 0.5f / zoom, centre.y - static_cast<float>(h) * 0.5f / zoom,
+                           static_cast<float>(w) / zoom, static_cast<float>(h) / zoom};
+        const auto sample = [](const StructureQuad &q)
+        {
+            const bool textured = q.sprite > kWhiteSprite;
+            return std::tuple{q.rect, textured ? static_cast<int>(q.sprite) : kWhiteSprite, textured ? q.uv0 : Vec2{0.5f, 0.5f},
+                              textured ? q.uv1 : Vec2{0.5f, 0.5f},
+                              std::array<float, 4>{q.rgba[0] / 255.0f, q.rgba[1] / 255.0f, q.rgba[2] / 255.0f, q.rgba[3] / 255.0f}};
+        };
+        std::vector<StructureQuad> quads;
+        collectFieldQuads(construction, sim, visible, quads, &art);
+        blendQuads(rgb, w, h, visible, zoom, quads, art.atlas(), sample);
+        collectStructureQuads(construction, visible, zoom, quads, RoomOverlay::Roofs, &art);
+        blendQuads(rgb, w, h, visible, zoom, quads, art.atlas(), sample);
+        collectPileQuads(sim, visible, quads, &art);
+        blendQuads(rgb, w, h, visible, zoom, quads, art.atlas(), sample);
+        collectSettlerQuads(sim, visible, zoom, {}, quads, &art);
+        blendQuads(rgb, w, h, visible, zoom, quads, art.atlas(), sample);
+        return toBytes(rgb);
     }
 
     // Generates `worlds` worlds from `first` and surveys local-map minerals at random viable (and some harsh) sites.
@@ -516,7 +576,7 @@ namespace
 
     // Headless play-through (Phase 4C-4F): founds the camp, plans buildings as a player might and runs the settlers,
     // printing a line per day and the simulation time.
-    int runSettlement(const olam::SettlementMap &map, int days)
+    int runSettlement(const olam::SettlementMap &map, int days, const std::string &pngPath, float zoom)
     {
         using namespace olam;
         ResourceState resources;
@@ -596,6 +656,21 @@ namespace
                     describeGoods(forageMax).c_str());
         std::printf("%d day(s), %zu settlers at the end, simulated in %.0f ms (%.3f ms per tick)\n", days, sim.population(), totalMs,
                     totalMs / (static_cast<double>(days) * kTicksPerDay));
+        if (!pngPath.empty())
+        {
+            // The camp as the viewer shows it, with the art table's sprites.
+            std::vector<std::string> problems;
+            const LocalArt art = LocalArt::load(defaultArtTable(), problems);
+            for (const std::string &problem : problems)
+                logging::warn(LogCategory::Render, "Art: {}", problem);
+            constexpr int kPreviewW = 960;
+            constexpr int kPreviewH = 540;
+            const Vec2 centre{static_cast<float>(camp.center.x) + 0.5f, static_cast<float>(camp.center.y) + 0.5f};
+            const auto rgb = renderSettlementPreview(map, resources, construction, sim, art, centre, zoom > 0.0f ? zoom : 24.0f, kPreviewW,
+                                                     kPreviewH);
+            if (!tools::writePng(pngPath, kPreviewW, kPreviewH, rgb))
+                logging::error(LogCategory::Core, "Could not write '{}'", pngPath);
+        }
         return 0;
     }
 
@@ -624,7 +699,7 @@ namespace
         logging::info(LogCategory::WorldGen, "Local map at ({}, {}) {} x {} generated in {:.0f} ms, hash 0x{:016X}", site->x,
                       site->y, map.width(), map.height(), millisecondsSince(start), hashSettlementMap(map));
         if (simulateDays > 0)
-            return runSettlement(map, simulateDays);
+            return runSettlement(map, simulateDays, pngPath, zoom);
 
         // World channel tiles under the map, by the local water class they become.
         {

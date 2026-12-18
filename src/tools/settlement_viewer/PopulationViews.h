@@ -19,14 +19,17 @@ namespace olam
     std::array<std::uint8_t, 4> jobColor(Job job);
 
     // Settlers in `visible` (tiles): a body in the job's colour, the load they carry, dimmed while asleep; the
-    // selected one is framed.
-    void collectSettlerQuads(const SettlementSimulation &sim, Rect visible, float zoom, SettlerId selected, std::vector<StructureQuad> &out);
-    // Farm fields in `visible`: furrows in the colour of the crop (bare, green, golden when ripe).
+    // selected one is framed. With `art` (Phase 5V) each settler is a walking character in one of its looks.
+    void collectSettlerQuads(const SettlementSimulation &sim, Rect visible, float zoom, SettlerId selected, std::vector<StructureQuad> &out,
+                             const LocalArt *art = nullptr);
+    // Which way a settler looks: where it walks, else south.
+    Facing settlerFacing(const Settler &settler);
+    // Farm fields in `visible`: furrows in the colour of the crop (bare, green, golden when ripe), or crop sprites.
     void collectFieldQuads(const ConstructionState &construction, const SettlementSimulation &sim, Rect visible,
-                           std::vector<StructureQuad> &out);
+                           std::vector<StructureQuad> &out, const LocalArt *art = nullptr);
     std::array<std::uint8_t, 4> cropColor(const Crop &crop);
     // Goods on the ground waiting for haulers.
-    void collectPileQuads(const SettlementSimulation &sim, Rect visible, std::vector<StructureQuad> &out);
+    void collectPileQuads(const SettlementSimulation &sim, Rect visible, std::vector<StructureQuad> &out, const LocalArt *art = nullptr);
 
     // The settler nearest a map position within `radius` tiles (invalid if none).
     SettlerId settlerNear(const SettlementSimulation &sim, Vec2 position, float radius = 0.7f);

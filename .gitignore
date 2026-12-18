@@ -37,3 +37,6 @@ Makefile
 .DS_Store
 Thumbs.db
 worldgen3.5.md
+
+# Downloaded art packs before sorting (only files used by assets/local_art.txt are committed)
+assets/_incoming/

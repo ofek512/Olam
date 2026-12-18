@@ -1,6 +1,7 @@
 #include "tools/settlement_viewer/ConstructionViews.h"
 
 #include "settlement/FoundingCamp.h"
+#include "tools/settlement_viewer/LocalArt.h"
 
 #include <algorithm>
 #include <cmath>
@@ -178,8 +179,76 @@ namespace olam
             }
         }
 
+        // Tint of art for a construction stage: untouched when completed, towards blueprint blue (and translucent) before.
+        Rgba artTint(ConstructionStage stage)
+        {
+            const auto s = static_cast<std::size_t>(stage);
+            return withAlpha(mix({255, 255, 255, 255}, kBlueprint, kStageMix[s]), kStageAlpha[s]);
+        }
+
+        // A wall or door bar textured with the middle band of `sprite`, so the texture keeps its scale.
+        StructureQuad barQuad(Rect r, EdgeAxis axis, float thickness, Rgba tint, int sprite)
+        {
+            const float band = std::min(1.0f, thickness);
+            if (axis == EdgeAxis::North)
+                return {r, tint, sprite, {0.0f, 0.5f - band * 0.5f}, {1.0f, 0.5f + band * 0.5f}};
+            return {r, tint, sprite, {0.5f - band * 0.5f, 0.0f}, {0.5f + band * 0.5f, 1.0f}};
+        }
+
+        // Quads of a structure drawn with art; false if the art has no sprite for it.
+        bool artQuads(const LocalArt &art, const Structure &s, Rgba tint, float thickness, std::vector<StructureQuad> &out)
+        {
+            switch (s.kind)
+            {
+            case StructureKind::Floor:
+            {
+                const int sprite = art.floor(s.material);
+                if (sprite == kNoSprite)
+                    return false;
+                out.push_back({{static_cast<float>(s.tile.x), static_cast<float>(s.tile.y), 1.0f, 1.0f}, tint, sprite});
+                return true;
+            }
+            case StructureKind::Wall:
+            {
+                const int sprite = art.wall(s.material);
+                if (sprite == kNoSprite)
+                    return false;
+                const LocalEdge edge = s.edge();
+                out.push_back(barQuad(wallRect(edge, thickness), edge.axis, thickness, tint, sprite));
+                return true;
+            }
+            case StructureKind::Door:
+            {
+                const int sprite = art.door(s.material);
+                if (sprite == kNoSprite)
+                    return false;
+                // Laid out like doorQuads: the frame, then the open leaf.
+                std::vector<StructureQuad> plain;
+                doorQuads(s.edge(), s.flipped, tint, thickness, plain);
+                for (const StructureQuad &q : plain)
+                    out.push_back(barQuad(q.rect, s.edge().axis, thickness, tint, sprite));
+                return true;
+            }
+            case StructureKind::Furniture:
+            {
+                const int sprite = art.furniture(s.furniture, s.facing);
+                if (sprite == kNoSprite)
+                    return false;
+                const CellSize size = footprint(furnitureInfo(s.furniture), s.facing);
+                const auto cells = static_cast<float>(kCellsPerTile);
+                out.push_back({{static_cast<float>(s.tile.x) / cells, static_cast<float>(s.tile.y) / cells,
+                                static_cast<float>(size.w) / cells, static_cast<float>(size.h) / cells},
+                               tint, sprite});
+                return true;
+            }
+            case StructureKind::Count:
+                break;
+            }
+            return false;
+        }
+
         void roomQuads(const ConstructionState &construction, LocalCoord a, LocalCoord b, RoomOverlay overlay,
-                       std::vector<StructureQuad> &out)
+                       std::vector<StructureQuad> &out, const LocalArt *art)
         {
             if (overlay == RoomOverlay::None)
                 return;
@@ -190,12 +259,20 @@ namespace olam
                 if (overlay == RoomOverlay::Roofs && !room.roofed())
                     continue;
                 const Rgba color = overlay == RoomOverlay::Roofs ? roofColor(room.roof.material, room.roofComplete()) : roomColor(run.room);
+                // A textured roof, tile by tile (the atlas does not repeat).
+                if (const int sprite = art && overlay == RoomOverlay::Roofs ? art->roof(room.roof.material) : kNoSprite; sprite != kNoSprite)
+                {
+                    const Rgba tint = room.roofComplete() ? Rgba{255, 255, 255, kRoofAlpha} : withAlpha(mix({255, 255, 255, 255}, kBlueprint, 0.6f), kUnbuiltRoofAlpha);
+                    for (std::int32_t x = run.x0; x <= run.x1; ++x)
+                        out.push_back({{static_cast<float>(x), static_cast<float>(run.y), 1.0f, 1.0f}, tint, sprite});
+                    continue;
+                }
                 out.push_back({{static_cast<float>(run.x0), static_cast<float>(run.y), static_cast<float>(run.x1 - run.x0 + 1), 1.0f}, color});
             }
         }
 
         void stockpileQuads(const ConstructionState &construction, LocalCoord a, LocalCoord b, float thickness,
-                            std::vector<StructureQuad> &out)
+                            std::vector<StructureQuad> &out, const LocalArt *art)
         {
             const Stockpiles &stockpiles = construction.stockpiles();
             for (const StockpileId id : stockpiles.ids())
@@ -222,7 +299,10 @@ namespace olam
                         continue;
                     if (px + 0.4f > x + w)
                         break;
-                    out.push_back({{px, y + 0.15f, 0.4f, 0.4f}, kGoodColors[g]});
+                    if (const int sprite = art ? art->good(static_cast<Good>(g)) : kNoSprite; sprite != kNoSprite)
+                        out.push_back({{px - 0.05f, y + 0.1f, 0.5f, 0.5f}, {255, 255, 255, 255}, sprite});
+                    else
+                        out.push_back({{px, y + 0.15f, 0.4f, 0.4f}, kGoodColors[g]});
                     px += 0.5f;
                 }
             }
@@ -280,7 +360,7 @@ namespace olam
     }
 
     void collectStructureQuads(const ConstructionState &construction, Rect visible, float zoom, std::vector<StructureQuad> &out,
-                               RoomOverlay overlay)
+                               RoomOverlay overlay, const LocalArt *art)
     {
         out.clear();
         const LocalCoord a{static_cast<std::int32_t>(std::floor(visible.x)) - 1, static_cast<std::int32_t>(std::floor(visible.y)) - 1};
@@ -296,8 +376,8 @@ namespace olam
         {
             if (overlaid)
                 return;
-            stockpileQuads(construction, a, b, thickness, out);
-            roomQuads(construction, a, b, overlay, out);
+            stockpileQuads(construction, a, b, thickness, out, art);
+            roomQuads(construction, a, b, overlay, out, art);
             overlaid = true;
         };
         for (const StructureId id : construction.structuresInRect(a, b))
@@ -307,6 +387,8 @@ namespace olam
                 drawOverlays();
             // A renovation is listed right after the structure it replaces, so its blueprint lies on top.
             const Rgba color = s.demolition ? kDemolition : structureColor(s.kind, s.material, s.stage);
+            if (art && artQuads(*art, s, s.demolition ? Rgba{255, 120, 110, 200} : artTint(s.stage), thickness, out))
+                continue;
             if (s.kind == StructureKind::Furniture)
                 furnitureQuads(s.furniture, s.tile, s.facing, color, s.stage != ConstructionStage::Completed, out);
             else

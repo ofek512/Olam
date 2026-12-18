@@ -76,18 +76,61 @@ namespace olam
                                                  RoomOverlay overlay)
     {
         const auto start = std::chrono::steady_clock::now();
-        collectStructureQuads(construction, camera.visibleWorldRect(), camera.zoom(), m_structureQuads, overlay);
+        collectStructureQuads(construction, camera.visibleWorldRect(), camera.zoom(), m_structureQuads, overlay, &m_art);
         drawQuads(renderer, camera, m_structureQuads);
         m_structureMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
 
+    void SettlementDebugRenderer::setArt(LocalArt art)
+    {
+        m_art = std::move(art);
+        m_artAtlas = Texture{};
+    }
+
     void SettlementDebugRenderer::drawQuads(Renderer &renderer, const Camera2D &camera, std::span<const StructureQuad> quads)
     {
+        if (quads.empty())
+            return;
+        const LocalSpriteAtlas &atlas = m_art.atlas();
+        if (!m_artAtlas.valid())
+        {
+            m_artAtlas = renderer.createTexture(atlas.width, atlas.height, {.linear = false, .blend = true});
+            if (!m_artAtlas.valid())
+                return;
+            m_artAtlas.update(atlas.rgba);
+        }
         const float zoom = camera.zoom();
+        // Pixel art is crisp up close and smoothed from afar.
+        const bool pixelArt = zoom >= kCloseFromZoom;
+        m_artAtlas.setLinearFiltering(!pixelArt);
         const Vec2 origin = camera.worldToScreen({0.0f, 0.0f});
+        const auto atlasW = static_cast<float>(atlas.width);
+        const auto atlasH = static_cast<float>(atlas.height);
+        m_quadBatch.clear();
         for (const StructureQuad &q : quads)
-            renderer.fillRect({origin.x + q.rect.x * zoom, origin.y + q.rect.y * zoom, q.rect.w * zoom, q.rect.h * zoom},
-                              Color{q.rgba[0], q.rgba[1], q.rgba[2], q.rgba[3]});
+        {
+            Rect destination{origin.x + q.rect.x * zoom, origin.y + q.rect.y * zoom, q.rect.w * zoom, q.rect.h * zoom};
+            const bool textured = q.sprite > kWhiteSprite && static_cast<std::size_t>(q.sprite) < atlas.rects.size();
+            const SpriteRect &r = atlas.rects[textured ? static_cast<std::size_t>(q.sprite) : kWhiteSprite];
+            if (textured && pixelArt)
+            {
+                // Whole screen pixels keep sprite texels evenly sized.
+                const float right = std::round(destination.x + destination.w);
+                const float bottom = std::round(destination.y + destination.h);
+                destination.x = std::round(destination.x);
+                destination.y = std::round(destination.y);
+                destination.w = right - destination.x;
+                destination.h = bottom - destination.y;
+            }
+            const Vec2 uv0 = textured ? q.uv0 : Vec2{0.5f, 0.5f};
+            const Vec2 uv1 = textured ? q.uv1 : Vec2{0.5f, 0.5f};
+            const auto u = [&](float t) { return (static_cast<float>(r.x) + t * static_cast<float>(r.w)) / atlasW; };
+            const auto v = [&](float t) { return (static_cast<float>(r.y) + t * static_cast<float>(r.h)) / atlasH; };
+            m_quadBatch.add(destination, {u(uv0.x), v(uv0.y)}, {u(uv1.x), v(uv1.y)},
+                            {static_cast<float>(q.rgba[0]) / 255.0f, static_cast<float>(q.rgba[1]) / 255.0f,
+                             static_cast<float>(q.rgba[2]) / 255.0f, static_cast<float>(q.rgba[3]) / 255.0f});
+        }
+        renderer.drawBatch(m_artAtlas, m_quadBatch);
     }
 
     void SettlementDebugRenderer::drawSprites(Renderer &renderer, const Camera2D &camera, const SettlementMap &map,

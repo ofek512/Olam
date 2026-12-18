@@ -14,11 +14,17 @@
 namespace olam
 {
 
-    // A filled rectangle in map tiles with an RGBA (0..255) colour; the renderer maps it to the screen.
+    class LocalArt;
+
+    // A filled rectangle in map tiles with an RGBA (0..255) colour; the renderer maps it to the screen. With a
+    // sprite (Phase 5V) the colour tints the part of the sprite between uv0 and uv1 (0..1; reversed mirrors).
     struct StructureQuad
     {
         Rect rect;
         std::array<std::uint8_t, 4> rgba;
+        std::int32_t sprite = -1;
+        Vec2 uv0{0.0f, 0.0f};
+        Vec2 uv1{1.0f, 1.0f};
     };
 
     // What is drawn over the floors of rooms.
@@ -46,9 +52,9 @@ namespace olam
     std::array<std::uint8_t, 4> roomColor(RoomId room);
 
     // Quads drawing the structures in `visible` (tiles) at `zoom` pixels per tile: floors, stockpiles, `overlay` over
-    // the rooms, furniture, then walls and doors.
+    // the rooms, furniture, then walls and doors. With `art`, things it has sprites for are drawn with them.
     void collectStructureQuads(const ConstructionState &construction, Rect visible, float zoom, std::vector<StructureQuad> &out,
-                               RoomOverlay overlay = RoomOverlay::Roofs);
+                               RoomOverlay overlay = RoomOverlay::Roofs, const LocalArt *art = nullptr);
 
     // Quads of a tool preview placing with `options`: green where valid, yellow where it goes ahead over
     // obstructions (cleared when built), red where it is rejected. Remove previews are drawn red.

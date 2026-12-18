@@ -65,9 +65,12 @@ add_library(olam_core STATIC
     src/core/random/Pcg32.cpp
     src/core/random/Seed.cpp
     src/core/ui/UiContext.cpp
+    src/core/image/Image.cpp
     src/render/camera/Camera2D.cpp
 )
 target_include_directories(olam_core PUBLIC src)
+# stb_image (vendored, MIT / public domain; see third_party/stb/README.md): only Image.cpp includes it.
+target_include_directories(olam_core SYSTEM PRIVATE third_party/stb)
 target_link_libraries(olam_core
     PUBLIC olam_determinism
     PRIVATE olam_warnings
@@ -161,11 +164,14 @@ add_library(olam_settlement_views STATIC
     src/tools/settlement_viewer/ConstructionViews.cpp
     src/tools/settlement_viewer/SettlementHud.cpp
     src/tools/settlement_viewer/PopulationViews.cpp
+    src/tools/settlement_viewer/LocalArt.cpp
 )
 target_link_libraries(olam_settlement_views
     PUBLIC olam_settlement
     PRIVATE olam_warnings
 )
+# Art is found under ./assets, else in the source tree (running from a build directory).
+target_compile_definitions(olam_settlement_views PRIVATE OLAM_SOURCE_ASSET_DIR="${PROJECT_SOURCE_DIR}/assets")
 
 # Headless world generator (timings, stats, saving); no SDL.
 add_executable(olam_generate src/tools/generate/main.cpp src/tools/generate/PngWriter.cpp)

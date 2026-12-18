@@ -3,6 +3,7 @@
 #include "render/renderer/SpriteBatch.h"
 #include "render/texture/Texture.h"
 #include "tools/settlement_viewer/ConstructionViews.h"
+#include "tools/settlement_viewer/LocalArt.h"
 #include "tools/settlement_viewer/LocalSprites.h"
 #include "tools/settlement_viewer/LocalViews.h"
 
@@ -34,11 +35,15 @@ namespace olam
         // `state` (optional): felled trees and gathered forage; the texture is rebuilt when its revision changes.
         void draw(Renderer &renderer, const Camera2D &camera, const SettlementMap &map, const ResourceState *state = nullptr);
 
+        // Art for structures and settlers (Phase 5V); empty art draws flat colours.
+        void setArt(LocalArt art);
+        const LocalArt &art() const { return m_art; }
+
         // Walls, doors, floors and the room overlay in view, drawn per frame over the map (no texture rebuild on edits).
         void drawStructures(Renderer &renderer, const Camera2D &camera, const ConstructionState &construction,
                             RoomOverlay overlay = RoomOverlay::Roofs);
-        // Filled quads in map tiles, e.g. a construction preview.
-        static void drawQuads(Renderer &renderer, const Camera2D &camera, std::span<const StructureQuad> quads);
+        // Quads in map tiles (filled or with art sprites), e.g. a construction preview, in one draw call.
+        void drawQuads(Renderer &renderer, const Camera2D &camera, std::span<const StructureQuad> quads);
 
         std::size_t structureQuadCount() const { return m_structureQuads.size(); }
         double structureMilliseconds() const { return m_structureMs; }
@@ -55,6 +60,9 @@ namespace olam
         Texture m_overview;
         Texture m_atlas;
         LocalSpriteAtlas m_atlasData;
+        LocalArt m_art;
+        Texture m_artAtlas;
+        SpriteBatch m_quadBatch;
         std::vector<LocalSpriteInstance> m_instances;
         SpriteBatch m_batch;
         double m_spriteMs = 0.0;
